@@ -1,0 +1,13 @@
+.venv/
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.env
+
+data/
+*.mp4
+*.xlsx
+*.csv
+
+frontend/tsconfig.tsbuildinfo
