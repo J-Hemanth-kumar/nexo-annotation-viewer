@@ -4,6 +4,7 @@ from pathlib import Path
 
 from backend.app.annotation_service import (
     load_annotation_file,
+    load_golf_prompt_and_taxonomy,
     normalize_taxonomy_category,
 )
 
@@ -62,6 +63,29 @@ class AnnotationServiceTests(unittest.TestCase):
         self.assertEqual(
             normalize_taxonomy_category(" Physical-Location "),
             "physical location",
+        )
+
+    def test_markdown_taxonomy_is_complete_and_authoritative(self):
+        taxonomy = load_golf_prompt_and_taxonomy()
+
+        self.assertEqual(len(taxonomy["categories"]), 16)
+        self.assertIn("Bag & Equipment", taxonomy["taxonomy_text_g"])
+        self.assertEqual(len(taxonomy["location_to_category"]), 649)
+        self.assertIn(
+            "Caddie Bib",
+            taxonomy["locations_by_category"]["Caddie"],
+        )
+        self.assertIn(
+            "Hat Front",
+            taxonomy["locations_by_category"]["Player Apparel"],
+        )
+        self.assertIn(
+            "Bag Ball Pocket",
+            taxonomy["locations_by_category"]["Bag & Equipment"],
+        )
+        self.assertIn(
+            "Caddie Bib",
+            taxonomy["locations_by_category"]["Caddie"],
         )
 
 

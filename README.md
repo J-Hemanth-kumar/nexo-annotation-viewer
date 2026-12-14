@@ -49,7 +49,7 @@ Open http://localhost:5173.
 ## Project structure and verification
 
 - `backend/app/main.py` configures the FastAPI application and HTTP routes.
-- `backend/app/annotation_service.py` loads and validates the Excel taxonomy, parses uploaded annotations, and renders annotation boxes.
+- `backend/app/annotation_service.py` loads and validates the Markdown taxonomy, parses uploaded annotations, and renders annotation boxes.
 - `backend/app/analysis_views.py` creates the overlapping AI image regions, maps detections to frame coordinates, and merges crop duplicates.
 - `frontend/src/App.tsx` owns the shared video-upload shell; `frontend/src/components/` contains the comparison and AI-detection screens. Shared API types, configuration, and formatting live in `frontend/src/types.ts`, `frontend/src/config.ts`, and `frontend/src/format.ts`.
 - `data/` contains runtime data and usage logs; do not commit uploaded videos or generated session files.
@@ -84,7 +84,7 @@ The backend sends the selected original frame to OpenAI using the configured vis
 
 Each OpenAI analysis appends a JSON record to `data/openai_usage.jsonl`, including the configured model, input/output token counts, response time in milliseconds, and request status. The file does not contain the API key, prompt, or image. In Docker, it is stored at `/data/openai_usage.jsonl` in the persistent `nexo_data` volume. Token counts and elapsed time help monitor usage but do not show the account's remaining credit or exact billed cost; check the OpenAI usage dashboard for billing and limits.
 
-Detection scans four overlapping frame regions to improve foreground and background coverage for brands on any visible subject: apparel, equipment, trophies, awards, plaques, medals, held props, caddies, physical sponsor boards, interview backdrops, banners, buildings, and venue surfaces. This uses one API request per analysis, with somewhat higher image-token usage than sending a single frame. Each distinct logo occurrence receives its own box, including repeated logos on sponsor walls; duplicates caused by the overlapping crops are merged, while separate physical placements are preserved. Non-scene broadcast UI and informational content are excluded, but physical sponsor signage remains in scope even when behind a player. Excel taxonomy values are restricted to Equipment, Physical Locations, and Player Apparel. Brand identification is independent of taxonomy matching: identified brands are retained even if no eligible location fits, in which case the unmatched location field is null. Image labels show the brand and available taxonomy location/sub-location. Visible but unidentified logos retain a bounding box without a label. The backend maps region-relative detections back to original-frame coordinates, returned as `[x_min, y_min, x_max, y_max]` normalized independently to 0–1000 on the image axes.
+Detection scans four overlapping frame regions to improve foreground and background coverage for brands on any visible subject: apparel, equipment, trophies, awards, plaques, medals, held props, caddies, physical sponsor boards, interview backdrops, banners, buildings, and venue surfaces. This uses one API request per analysis, with somewhat higher image-token usage than sending a single frame. Each distinct logo occurrence receives its own box, including repeated logos on sponsor walls; duplicates caused by the overlapping crops are merged, while separate physical placements are preserved. Non-scene broadcast UI and informational content are excluded, but physical sponsor signage remains in scope even when behind a player. Compact Markdown taxonomy values are restricted to Equipment, Physical Locations, and Player Apparel. The source is `backend/app/taxonomy/Golf_Location_Taxonomy.md`; it contains 154 normalized locations grouped by repeated prefixes, such as `Bag` with `Ball Pocket, Base, Belly...` and `Caddie` with `Bib, Hat, Left Sleeve...`. It also contains only meaningful raw-label variants; exact duplicates, course codes, and hole numbers are omitted. This avoids repeated words and course/hole context in the model prompt while making Markdown the sole runtime taxonomy authority. Brand identification is independent of taxonomy matching: identified brands are retained even if no eligible location fits, in which case the unmatched location field is null. Image labels show the brand and available taxonomy location/sub-location. Visible but unidentified logos retain a bounding box without a label. The backend maps region-relative detections back to original-frame coordinates, returned as `[x_min, y_min, x_max, y_max]` normalized independently to 0–1000 on the image axes.
 
 ## Run with Docker Compose
 
@@ -97,6 +97,18 @@ docker compose up --build
 Open http://localhost:5173. Uploaded files are stored in the `nexo_data` Docker volume.
 
 ## Upload workflow
+
+For local startup, the application automatically loads the Nexo Championship
+defaults:
+
+- Video: `~/Downloads/videoplayback (2).mp4`
+- Audited CSV: `~/Downloads/Nexo Championship D1 Audited.csv`
+- Unaudited XLSX: `~/Downloads/unaudited Nexo Output.xlsx`
+
+These paths can be overridden with `DEFAULT_VIDEO_PATH`,
+`DEFAULT_AUDITED_PATH`, and `DEFAULT_UNAUDITED_PATH` in `backend/.env`.
+Startup does not copy the video; it reads the configured source file directly.
+The manual upload and replace-video workflows remain available.
 
 1. Upload the source video (`.mp4`, `.mov`, `.mkv`, `.avi`, `.m4v`) once in the shared **Upload your source file** section.
 2. The uploaded video is available to both tabs for the lifetime of the session.

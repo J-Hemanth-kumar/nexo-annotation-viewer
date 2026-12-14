@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -45,6 +45,18 @@ export function ComparisonPage({
         : null,
     [comparisonIndex, metadata.comparison_frames.length],
   );
+
+  useEffect(() => {
+    if (
+      !comparison &&
+      metadata.comparison_frames.length > 0
+    ) {
+      void loadFrame(
+        metadata.comparison_frames[0],
+        metadata.comparison_frames,
+      );
+    }
+  }, []);
 
   async function attach(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();

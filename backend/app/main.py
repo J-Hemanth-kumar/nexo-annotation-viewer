@@ -68,6 +68,20 @@ TEMP_SOURCE_DIR = Path(
 )
 TEMP_SOURCE_DIR.mkdir(parents=True, exist_ok=True)
 
+DEFAULT_VIDEO_PATH = Path(os.getenv(
+    "DEFAULT_VIDEO_PATH",
+    str(Path.home() / "Downloads" / "videoplayback (2).mp4"),
+))
+DEFAULT_AUDITED_PATH = Path(os.getenv(
+    "DEFAULT_AUDITED_PATH",
+    str(Path.home() / "Downloads" / "Nexo Championship D1 Audited.csv"),
+))
+DEFAULT_UNAUDITED_PATH = Path(os.getenv(
+    "DEFAULT_UNAUDITED_PATH",
+    str(Path.home() / "Downloads" / "unaudited Nexo Output.xlsx"),
+))
+DEFAULT_SESSION_ID = "nexo-championship-d1"
+
 OPENAI_USAGE_LOG_PATH = Path(
     os.getenv(
         "OPENAI_USAGE_LOG_PATH",
@@ -103,6 +117,8 @@ async def lifespan(app: FastAPI):
             shutil.rmtree(item, ignore_errors=True)
         elif item.is_file():
             item.unlink(missing_ok=True)
+
+    bootstrap_default_session()
 
     yield
 
@@ -220,9 +236,122 @@ def build_metadata(session: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def bootstrap_default_session() -> dict[str, Any] | None:
+    if DEFAULT_SESSION_ID in SESSIONS:
+        return SESSIONS[DEFAULT_SESSION_ID]
+
+    missing_paths = [
+        path
+        for path in (
+            DEFAULT_VIDEO_PATH,
+            DEFAULT_AUDITED_PATH,
+            DEFAULT_UNAUDITED_PATH,
+        )
+        if not path.is_file()
+    ]
+    if missing_paths:
+        logger.warning(
+            "Default Nexo session unavailable; missing files: %s",
+            ", ".join(str(path) for path in missing_paths),
+        )
+        return None
+
+    folder = DATA_DIR / DEFAULT_SESSION_ID
+    folder.mkdir(parents=True, exist_ok=True)
+
+    cap = cv2.VideoCapture(str(DEFAULT_VIDEO_PATH))
+    if not cap.isOpened():
+        logger.warning(
+            "Default Nexo session unavailable; could not open video: %s",
+            DEFAULT_VIDEO_PATH,
+        )
+        return None
+
+    fps = float(cap.get(cv2.CAP_PROP_FPS))
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    cap.release()
+
+    if not math.isfinite(fps) or fps <= 0 or total_frames <= 0:
+        logger.warning(
+            "Default Nexo session unavailable; invalid video metadata."
+        )
+        return None
+
+    interval = 2.0
+    try:
+        audited, audited_stats = load_annotation_file(
+            DEFAULT_AUDITED_PATH,
+            include_filtered=False,
+            image_name_base=1,
+        )
+        unaudited, unaudited_stats = load_annotation_file(
+            DEFAULT_UNAUDITED_PATH,
+            include_filtered=False,
+            image_name_base=1,
+        )
+    except Exception as exc:
+        logger.exception(
+            "Could not load default Nexo annotation sources: %s",
+            exc,
+        )
+        return None
+
+    session = {
+        "id": DEFAULT_SESSION_ID,
+        "folder": folder,
+        "source_folder": None,
+        "video_path": DEFAULT_VIDEO_PATH,
+        "video_name": DEFAULT_VIDEO_PATH.name,
+        "fps": fps,
+        "total_frames": total_frames,
+        "duration": total_frames / fps,
+        "width": width,
+        "height": height,
+        "interval": interval,
+        "total_samples": int(
+            math.ceil((total_frames / fps) / interval)
+        ),
+        "coordinate_width": 720,
+        "coordinate_height": 576,
+        "image_name_base": 1,
+        "audited": audited,
+        "unaudited": unaudited,
+        "audited_stats": audited_stats,
+        "unaudited_stats": unaudited_stats,
+        "audited_name": DEFAULT_AUDITED_PATH.name,
+        "unaudited_name": DEFAULT_UNAUDITED_PATH.name,
+        "annotations_ready": True,
+    }
+
+    SESSIONS[DEFAULT_SESSION_ID] = session
+    VIDEO_LOCKS[DEFAULT_SESSION_ID] = Lock()
+    logger.info(
+        "Default Nexo session loaded | video=%s | audited=%s | unaudited=%s",
+        DEFAULT_VIDEO_PATH,
+        DEFAULT_AUDITED_PATH,
+        DEFAULT_UNAUDITED_PATH,
+    )
+    return session
+
+
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/api/default-session")
+def get_default_session() -> dict[str, Any]:
+    session = SESSIONS.get(DEFAULT_SESSION_ID)
+    if not session:
+        session = bootstrap_default_session()
+    if not session:
+        raise HTTPException(
+            503,
+            "Default Nexo session files are unavailable. Check the configured paths.",
+        )
+    return build_metadata(session)
 
 
 @app.post("/api/video-sessions")
@@ -654,7 +783,7 @@ def analyze_ai_frame(session_id: str, sample_number: int):
     try:
         from openai import OpenAI
 
-        # 4. Load detection prompt and authoritative Excel taxonomy
+        # 4. Load the detection prompt and authoritative Markdown taxonomy
         taxonomy = load_golf_prompt_and_taxonomy()
 
         golf_prompt = taxonomy["prompt"]
@@ -701,8 +830,7 @@ def analyze_ai_frame(session_id: str, sample_number: int):
                                 "enum": [*allowed_categories, None]
                             },
                             "location_sub_category": {
-                                "type": ["string", "null"],
-                                "enum": [*allowed_subcategories, None]
+                                "type": ["string", "null"]
                             },
                             "bbox_1000": {
                                 "type": "array",
@@ -728,73 +856,25 @@ def analyze_ai_frame(session_id: str, sample_number: int):
             "required": ["brand_list"]
         }
 
-        # 7. Build the brand-only visual detection instructions.
-        taxonomy_instructions = []
-
-        for category, locations in locations_by_category.items():
-            taxonomy_instructions.append(
-                f"\nCATEGORY: {category}\n"
-                + "\n".join(f"- {location}" for location in locations)
-            )
-
-        taxonomy_text = "\n".join(taxonomy_instructions)
-
-        technical_prompt = f"""
-Brand-only task: identify all visible real-world brands in the whole frame,
-regardless of subject. Inspect foreground and background, including areas
-behind players and near the image edges. Search apparel, hats, equipment,
-bags, caddies, buildings, course structures, physical sponsor boards, media
-backdrops, banners, walls, and all other visible physical venue surfaces.
-
-Perform a separate foreground-object sweep in every region. Inspect trophies,
-cups, awards, plaques, medals, presentation props, products, packaging, and
-objects held or displayed by players. Read printed or engraved sponsor and
-brand marks on those objects, even when small, angled, or partly occluded.
-Do not treat physical object branding as broadcast graphics.
-
-Assess every logo occurrence independently. Identify a brand only when its
-wordmark is legible or its distinctive logo uniquely identifies it. Do not
-transfer a brand from another mark on the same hat, shirt, person, object, or
-nearby scene. A confirmed brand elsewhere in the frame is not evidence that an
-ambiguous mark is the same brand. If a partial or abstract mark could
-reasonably belong to multiple brands, set brand to null. Prefer an unlabeled
-box over a plausible guess.
-
-Do not stop after finding foreground apparel brands. Search the background
-systematically across the full width and height. Include each distinct visible
-logo or brand-name occurrence, including repeats on sponsor walls. Use a
-separate box for each distinct occurrence and do not duplicate the same logo.
-The request contains four overlapping image regions. Inspect every region
-independently, and set view_id to the image region containing the detection.
-Coordinates in bbox_1000 must be normalized relative to that region. A logo
-visible in two overlapping regions should be returned from both; the backend
-will merge duplicate boxes. Box the whole logo in each region instead of
-splitting one logo into crop-edge fragments. Keep separate boxes for distinct
-placements of the same brand, such as on a hat and a trophy.
-
-Exclude only non-scene broadcast overlays and informational content such as
-hole or player information, scores, leaderboards, rankings, statistics,
-captions, and broadcast UI. Do not mistake physical sponsor backdrops or
-signage in the golf scene for broadcast overlays. Keep physical brand logos
-in scope when they are behind a player or partly occluded.
-
-Use only the eligible Excel taxonomy below. Identify a visible brand
-independently of its location: do not omit a clearly identifiable brand because
-its object has no matching taxonomy entry. Use the best matching category and
-sub-location when available; set either unmatched location field to null.
-Never invent taxonomy values.
-
-{taxonomy_text}
-
-For each visible eligible logo or brand name, return its tight bounding box using
-[x_min, y_min, x_max, y_max] integer coordinates normalized from 0 to 1000.
-If the brand is identifiable, return its actual name even when its location
-cannot be matched to the taxonomy; use null for unmatched location fields.
-If the logo is visible but unidentified, set brand and both location fields
-to null, retain its box, and do not provide any placeholder label.
-
-Return only the supplied JSON schema fields.
-"""
+        # 7. Insert the two taxonomy sections and compact JSON example.
+        golf_prompt = golf_prompt.replace(
+            "{taxonomy_text_g}",
+            taxonomy["taxonomy_text_g"],
+        ).replace(
+            "{taxonomy_text_c}",
+            taxonomy["taxonomy_text_c"],
+        ).replace(
+            "{json_schema}",
+            (
+                '{"brand_list":[{"view_id":"top_left","brand":"Example Brand",'
+                '"location_category":"Player Apparel",'
+                '"location_sub_category":"Hat Front",'
+                '"bbox_1000":[100,100,200,200]},'
+                '{"view_id":"top_right","brand":null,'
+                '"location_category":null,"location_sub_category":null,'
+                '"bbox_1000":[300,300,350,350]}]}'
+            ),
+        )
 
         # 8. Send frame to OpenAI Vision and record usage for this API key.
         openai_started_at = datetime.now(timezone.utc)
@@ -814,7 +894,7 @@ Return only the supplied JSON schema fields.
                 messages=[
                     {
                         "role": "system",
-                        "content": golf_prompt + "\n\n" + technical_prompt
+                        "content": golf_prompt
                     },
                     {
                         "role": "user",
@@ -822,15 +902,9 @@ Return only the supplied JSON schema fields.
                             {
                                 "type": "text",
                                 "text": (
-                                    "Identify every eligible brand in every "
-                                    "region, including background signage and "
-                                    "branding on trophies, awards, and other "
-                                    "held objects. Identify a readable brand "
-                                    "even if no taxonomy location fits. Return "
-                                    "brand=null for an ambiguous mark; do not "
-                                    "infer it from nearby logos. "
-                                    "coordinates relative to each region and "
-                                    "preserve unidentified-logo boxes."
+                                    "Detect all eligible brands in these regions. "
+                                    "Use region-relative coordinates and preserve "
+                                    "unidentified-logo boxes."
                                 ),
                             },
                             *[
@@ -840,9 +914,8 @@ Return only the supplied JSON schema fields.
                                     {
                                         "type": "text",
                                         "text": (
-                                            f"Image region {view['view_id']}. "
-                                            "Detect brands in this region and "
-                                            f"set view_id to {view['view_id']}."
+                                            f"Region {view['view_id']} "
+                                            f"(view_id={view['view_id']})."
                                         ),
                                     },
                                     {
@@ -993,7 +1066,7 @@ Return only the supplied JSON schema fields.
                 if location.casefold() == value.casefold():
                     return location
 
-            # Second: resolve historical/raw labels using Mapping sheet
+            # Second: resolve raw-label variants from the Markdown alias section
             for raw_label, normalized in raw_to_normalized.items():
                 if raw_label.casefold() == value.casefold():
                     return normalized

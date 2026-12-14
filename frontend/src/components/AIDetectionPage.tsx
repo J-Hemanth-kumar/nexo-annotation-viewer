@@ -191,14 +191,10 @@ export function AIDetectionPage({ session }: AIDetectionPageProps) {
                     <div className="ai-detection-copy">
                       <strong>{detection.brand}</strong>
                       {detection.location_category && (
-                        <span>
-                          Location: {detection.location_category}
-                        </span>
+                        <span>{detection.location_category}</span>
                       )}
                       {detection.location_sub_category && (
-                        <span>
-                          Sub-location: {detection.location_sub_category}
-                        </span>
+                        <span>{detection.location_sub_category}</span>
                       )}
                       <small>
                         Bounding Box: [{detection.bbox_1000.join(", ")}]
@@ -237,31 +233,41 @@ export function AIDetectionPage({ session }: AIDetectionPageProps) {
                 SAMPLE {formatNumber(frame.sample_number)}
               </span>
             </div>
-            <div className="image-wrap ai-image-wrap">
-              <img
-                src={`data:image/jpeg;base64,${frame.image}`}
-                alt={`Golf broadcast frame ${frame.sample_number}`}
-              />
-              {result && (
-                <svg
-                  className="ai-box-overlay"
-                  viewBox="0 0 1000 1000"
-                  preserveAspectRatio="none"
-                  aria-label="AI detected brand bounding boxes"
-                >
+            <div className="ai-image-stage">
+              <div
+                className="ai-image-canvas"
+                style={{ aspectRatio: `${frame.width} / ${frame.height}` }}
+              >
+                <img
+                  src={`data:image/jpeg;base64,${frame.image}`}
+                  alt={`Golf broadcast frame ${frame.sample_number}`}
+                />
+                {result && (
+                  <svg
+                    className="ai-box-overlay"
+                    viewBox="0 0 1000 1000"
+                    preserveAspectRatio="none"
+                    aria-label="AI detected brand bounding boxes"
+                  >
                   {result.brand_list.map((detection, index) => {
-                    const [x1, y1, x2, y2] = detection.bbox_1000;
+                    const coordinates = detection.bbox_1000.map((value) =>
+                      Number.isFinite(value)
+                        ? Math.max(0, Math.min(1000, value))
+                        : 0,
+                    );
+                    const x1 = coordinates[0] ?? 0;
+                    const y1 = coordinates[1] ?? 0;
+                    const x2 = Math.max(x1, coordinates[2] ?? x1);
+                    const y2 = Math.max(y1, coordinates[3] ?? y1);
                     const label = detection.brand?.trim() || null;
                     const labelLines = label
                       ? [
                           label,
                           ...(detection.location_category
-                            ? [`Location: ${detection.location_category}`]
+                            ? [detection.location_category]
                             : []),
                           ...(detection.location_sub_category
-                            ? [
-                                `Sub-location: ${detection.location_sub_category}`,
-                              ]
+                            ? [detection.location_sub_category]
                             : []),
                         ]
                       : [];
@@ -335,6 +341,7 @@ export function AIDetectionPage({ session }: AIDetectionPageProps) {
                   })}
                 </svg>
               )}
+              </div>
             </div>
             <div className="panel-footer">
               <strong>

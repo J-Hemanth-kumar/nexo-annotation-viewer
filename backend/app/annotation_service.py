@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import os
 import zlib
 from pathlib import Path
 from typing import Any
@@ -15,27 +14,11 @@ from fastapi import UploadFile
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BACKEND_DIR / ".env")
 
-ELIGIBLE_LOCATION_CATEGORIES = {
-    "equipment",
-    "physical locations",
-    "physical location",
-    "player apparel",
-}
-
 GOLF_PROMPT_PATH = (
     Path(__file__).resolve().parent / "prompt" / "Prompt for Golf.txt"
 )
-
-_taxonomy_path = Path(
-    os.getenv(
-        "GOLF_TAXONOMY_PATH",
-        str(BACKEND_DIR / "app" / "taxonomy" / "YouGov_Golf_Location_Taxonomy.xlsx"),
-    )
-)
-TAXONOMY_PATH = (
-    _taxonomy_path
-    if _taxonomy_path.is_absolute()
-    else BACKEND_DIR / _taxonomy_path
+GOLF_TAXONOMY_MD_PATH = (
+    Path(__file__).resolve().parent / "taxonomy" / "taxonomy.md"
 )
 
 REQUIRED_COLUMNS = {
@@ -54,101 +37,132 @@ def normalize_taxonomy_category(category: str) -> str:
     )
 
 
+def _load_markdown_taxonomy() -> tuple[
+    dict[str, list[str]],
+    dict[str, str],
+] | None:
+    if not GOLF_TAXONOMY_MD_PATH.exists():
+        return None
+
+    markdown_locations: dict[str, list[str]] = {}
+    raw_to_normalized: dict[str, str] = {}
+    current_group: str | None = None
+    current_prefix: str | None = None
+    reading_subcategories = False
+
+    lines = GOLF_TAXONOMY_MD_PATH.read_text(
+        encoding="utf-8"
+    ).splitlines()
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped == "Part 1: Groups":
+            reading_subcategories = False
+            continue
+        if stripped == "Part 2: Sub categories by Category by Group":
+            reading_subcategories = True
+            continue
+        if not reading_subcategories:
+            continue
+
+        if stripped.startswith("# ") and not stripped.startswith("## "):
+            current_group = stripped.removeprefix("# ").strip()
+            current_prefix = None
+            markdown_locations.setdefault(current_group, [])
+        elif stripped.startswith("## "):
+            current_prefix = stripped.removeprefix("## ").strip()
+        elif current_group and current_prefix and stripped:
+            if stripped == "_(no sub categories)_":
+                markdown_locations[current_group].append(current_prefix)
+            elif not stripped.startswith("#"):
+                if (
+                    current_group == "Screen Graphic"
+                    and current_prefix == "Screen"
+                ):
+                    normalized_location = f"Screen - {stripped}".strip()
+                elif (
+                    current_group == "Screen Text"
+                    and current_prefix == "Screen"
+                ):
+                    normalized_location = f"Screen Text - {stripped}".strip()
+                else:
+                    normalized_location = f"{current_prefix} {stripped}".strip()
+                markdown_locations[current_group].append(normalized_location)
+
+    if not markdown_locations:
+        return None
+
+    for locations in markdown_locations.values():
+        for location in locations:
+            raw_to_normalized.setdefault(location, location)
+
+    return markdown_locations, raw_to_normalized
+
+
 def load_golf_prompt_and_taxonomy() -> dict[str, Any]:
     if not GOLF_PROMPT_PATH.exists():
         raise FileNotFoundError(f"Golf prompt file not found: {GOLF_PROMPT_PATH}")
 
-    if not TAXONOMY_PATH.exists():
+    if not GOLF_TAXONOMY_MD_PATH.exists():
         raise FileNotFoundError(
-            f"Golf taxonomy workbook not found: {TAXONOMY_PATH}"
+            f"Golf taxonomy Markdown file not found: {GOLF_TAXONOMY_MD_PATH}"
         )
 
     prompt = GOLF_PROMPT_PATH.read_text(encoding="utf-8")
-    locations_df = pd.read_excel(
-        TAXONOMY_PATH,
-        sheet_name="Unique Locations",
-    )
-    mapping_df = pd.read_excel(TAXONOMY_PATH, sheet_name="Mapping")
+    markdown_locations = _load_markdown_taxonomy()
+    if markdown_locations is None:
+        raise ValueError("Golf taxonomy Markdown contains no eligible locations.")
 
-    locations_df.columns = locations_df.columns.astype(str).str.strip()
-    mapping_df.columns = mapping_df.columns.astype(str).str.strip()
-
-    required_location_columns = {"Normalized Location", "Category"}
-    required_mapping_columns = {
-        "Raw Location",
-        "Normalized Location",
-        "Category",
-    }
-
-    if not required_location_columns.issubset(locations_df.columns):
-        raise ValueError("Unique Locations sheet is missing required columns.")
-
-    if not required_mapping_columns.issubset(mapping_df.columns):
-        raise ValueError("Mapping sheet is missing required columns.")
-
-    locations_df = locations_df.dropna(
-        subset=["Normalized Location", "Category"],
-    )
-    mapping_df = mapping_df.dropna(
-        subset=["Raw Location", "Normalized Location", "Category"],
-    )
-
-    for column in ["Normalized Location", "Category"]:
-        locations_df[column] = locations_df[column].astype(str).str.strip()
-
-    for column in ["Raw Location", "Normalized Location", "Category"]:
-        mapping_df[column] = mapping_df[column].astype(str).str.strip()
-
+    locations_by_category, raw_to_normalized = markdown_locations
     location_to_category: dict[str, str] = {}
-    for _, row in locations_df.iterrows():
-        location = row["Normalized Location"]
-        category = row["Category"]
-        if normalize_taxonomy_category(category) not in ELIGIBLE_LOCATION_CATEGORIES:
-            continue
+    for category, locations in locations_by_category.items():
+        for location in locations:
+            if location in location_to_category:
+                if location_to_category[location] != category:
+                    raise ValueError(
+                        f"Conflicting categories for location: {location}"
+                    )
+            location_to_category[location] = category
 
-        if location in location_to_category:
-            if location_to_category[location] != category:
-                raise ValueError(f"Conflicting categories for location: {location}")
-
-        location_to_category[location] = category
-
-    locations_by_category: dict[str, list[str]] = {}
-    for location, category in location_to_category.items():
-        locations_by_category.setdefault(category, []).append(location)
-
-    categories = sorted(locations_by_category)
-    raw_to_normalized: dict[str, str] = {}
-    for _, row in mapping_df.iterrows():
-        raw = row["Raw Location"]
-        normalized = row["Normalized Location"]
-        category = row["Category"]
-        if normalize_taxonomy_category(category) not in ELIGIBLE_LOCATION_CATEGORIES:
-            continue
-
+    for raw, normalized in raw_to_normalized.items():
         if normalized not in location_to_category:
             raise ValueError(
-                f"Mapping references unknown normalized location: {normalized}"
+                f"Markdown alias references unknown normalized location "
+                f"{normalized}: {raw}"
             )
 
-        if location_to_category[normalized] != category:
-            raise ValueError(f"Category mismatch in Mapping sheet for: {raw}")
-
-        existing = raw_to_normalized.get(raw)
-        if existing and existing != normalized:
-            raise ValueError(
-                f"Conflicting normalized locations for raw label: {raw}"
-            )
-
-        raw_to_normalized[raw] = normalized
-
+    categories = sorted(locations_by_category)
     if not categories or not location_to_category:
         raise ValueError(
-            "Excel taxonomy contains no locations in the eligible categories: "
-            "Equipment, Physical Locations, Player Apparel."
+            "Markdown taxonomy contains no eligible locations."
         )
+
+    normalized_aliases = dict(raw_to_normalized)
+    for location in location_to_category:
+        normalized_aliases.setdefault(location, location)
+
+    raw_to_normalized = normalized_aliases
+    categories = sorted(locations_by_category)
+
+    markdown_text = GOLF_TAXONOMY_MD_PATH.read_text(encoding="utf-8")
+    if "Part 1: Groups" not in markdown_text:
+        raise ValueError("Markdown taxonomy is missing the Groups section.")
+    if "Part 2: Sub categories by Category by Group" not in markdown_text:
+        raise ValueError("Markdown taxonomy is missing the sub-category section.")
+
+    groups_text, subcategories_text = markdown_text.split(
+        "Part 2: Sub categories by Category by Group",
+        1,
+    )
+    taxonomy_text_g = (
+        groups_text.split("Part 1: Groups", 1)[1].strip()
+    )
+    taxonomy_text_c = subcategories_text.strip()
 
     return {
         "prompt": prompt,
+        "taxonomy_text_g": taxonomy_text_g,
+        "taxonomy_text_c": taxonomy_text_c,
         "categories": categories,
         "locations_by_category": locations_by_category,
         "location_to_category": location_to_category,

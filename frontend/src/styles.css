@@ -847,10 +847,12 @@ footer {
 
 .ai-image-canvas {
   position: relative;
-  width: 100%;
+  width: auto;
+  height: 100%;
   max-width: 100%;
-  aspect-ratio: 16 / 9;
+  max-height: 100%;
   margin: auto;
+  overflow: hidden;
 }
 
 .ai-image-canvas img {

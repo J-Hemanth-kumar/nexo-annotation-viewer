@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -21,6 +21,29 @@ export default function App() {
   const [metadata, setMetadata] = useState<Metadata | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [uploadError, setUploadError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadDefaultSession() {
+      try {
+        const response = await fetch(`${API_URL}/api/default-session`);
+        const data = await response.json();
+        if (!response.ok) return;
+        if (!cancelled) {
+          setMetadata(data);
+          setInterval(String(data.sample_interval_seconds));
+        }
+      } catch {
+        // The existing manual upload workflow remains available as fallback.
+      }
+    }
+
+    void loadDefaultSession();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function uploadVideo(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
