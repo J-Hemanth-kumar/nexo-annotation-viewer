@@ -46,6 +46,11 @@ export type AIFrame = {
   height: number;
 };
 
+export type ReviewFrame = AIFrame & {
+  audited: FrameSide;
+  unaudited: FrameSide;
+};
+
 export type AIDetection = {
   brand: string | null;
   location_category: string | null;
@@ -59,4 +64,6 @@ export type AIResult = {
   source_frame_index: number;
   brand_list: AIDetection[];
   model: string;
+  annotated_image?: string;
+  cached_image_only?: boolean;
 };

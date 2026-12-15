@@ -1,60 +1,34 @@
-import { useState } from "react";
-import {
-  Film,
-  ScanSearch,
-  Sparkles,
-} from "lucide-react";
+import { useEffect, useState } from "react";
+import { Film, Sparkles } from "lucide-react";
 import { API_URL } from "../config";
-import { formatNumber, formatTimestamp } from "../format";
-import type { AIFrame, AIResult, Metadata } from "../types";
+import type { AIResult, Metadata, ReviewFrame } from "../types";
+import { FramePreview } from "./FramePreview";
 
 type AIDetectionPageProps = {
   session: Metadata;
+  frame: ReviewFrame | null;
+  loading: boolean;
+  onResultChange: (result: AIResult | null) => void;
 };
 
-export function AIDetectionPage({ session }: AIDetectionPageProps) {
-  const [frameNumber, setFrameNumber] = useState("1");
-  const [frame, setFrame] = useState<AIFrame | null>(null);
+export function AIDetectionPage({
+  session,
+  frame,
+  loading,
+  onResultChange,
+}: AIDetectionPageProps) {
   const [result, setResult] = useState<AIResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const identifiedBrands =
-    result?.brand_list.filter((detection) => detection.brand?.trim()) ?? [];
 
-  async function loadFrame(sampleNumber = Number(frameNumber)) {
-    if (
-      !Number.isInteger(sampleNumber) ||
-      sampleNumber < 1 ||
-      sampleNumber > session.total_sampled_frames
-    ) {
-      setError(
-        `Enter a frame number from 1 to ${session.total_sampled_frames}.`,
-      );
-      return;
-    }
-
-    setBusy(true);
+  useEffect(() => {
     setError("");
     setResult(null);
-    try {
-      const response = await fetch(
-        `${API_URL}/api/sessions/${session.session_id}/frame/${sampleNumber}`,
-      );
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Could not load frame");
+    onResultChange(null);
+  }, [frame?.sample_number, onResultChange]);
 
-      setFrame(data);
-      setFrameNumber(String(sampleNumber));
-    } catch (requestError) {
-      setError(
-        requestError instanceof Error
-          ? requestError.message
-          : "Could not load frame",
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
+  const currentResult =
+    result?.sample_number === frame?.sample_number ? result : null;
 
   async function analyze() {
     if (!frame) return;
@@ -62,6 +36,7 @@ export function AIDetectionPage({ session }: AIDetectionPageProps) {
     setBusy(true);
     setError("");
     setResult(null);
+    onResultChange(null);
     try {
       const response = await fetch(
         `${API_URL}/api/sessions/${session.session_id}/analyze/${frame.sample_number}`,
@@ -69,8 +44,8 @@ export function AIDetectionPage({ session }: AIDetectionPageProps) {
       );
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "AI analysis failed");
-
       setResult(data);
+      onResultChange(data);
     } catch (requestError) {
       setError(
         requestError instanceof Error
@@ -83,173 +58,48 @@ export function AIDetectionPage({ session }: AIDetectionPageProps) {
   }
 
   return (
-    <section className="ai-workspace">
-      <aside className="workspace-info-panel ai-info-panel">
-        <div className="viewer-toolbar ai-toolbar">
-          <div>
-            <span className="step">02 / BRAND DETECTION</span>
-            <h2>Inspect visible golf brands</h2>
-            <p className="subtle-note">
-              Scans overlapping frame regions for brands on any visible
-              subject, including background sponsor signage and backdrops.
-              Informational broadcast overlays are excluded.
-            </p>
-          </div>
-          <form
-            className="frame-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void loadFrame();
-            }}
-          >
-            <label htmlFor="ai-frame-number">FRAME NUMBER</label>
-            <input
-              id="ai-frame-number"
-              type="number"
-              min="1"
-              max={session.total_sampled_frames}
-              value={frameNumber}
-              onChange={(event) => setFrameNumber(event.target.value)}
-            />
-            <span className="range">
-              / {formatNumber(session.total_sampled_frames)}
-            </span>
-            <button className="primary" disabled={busy}>
-              Load frame
-            </button>
-          </form>
+    <article className="image-panel ai-detection-panel">
+      <div className="panel-heading">
+        <div>
+          <span className="status-dot blue" />
+          <h3>AI detected</h3>
         </div>
-
-        {frame && (
-          <div className="frame-meta ai-frame-meta">
-            <div>
-              <b>Sample {formatNumber(frame.sample_number)}</b>
-              <span>Video time {formatTimestamp(frame.timestamp_seconds)}</span>
-              <span>Source frame {formatNumber(frame.source_frame_index)}</span>
-            </div>
-          </div>
-        )}
-
-        <div className="ai-run-row">
-          <div>
-            <strong>Brand-only analysis</strong>
-            <p>
-              Identified brand labels include eligible location and
-              sub-location when available. Unidentified logos keep their
-              bounding boxes without a label.
-            </p>
-          </div>
-          <button
-            type="button"
-            className="primary"
-            disabled={busy || !frame}
-            onClick={() => void analyze()}
-          >
-            <Sparkles size={15} />
-            {busy ? "Analyzing…" : "Analyze frame"}
-          </button>
-        </div>
-
-        {result && (
-          <>
-            <div className="ai-context-grid">
-              <div className="ai-context-card">
-                <span>VISION MODEL</span>
-                <strong>{result.model}</strong>
-              </div>
-            </div>
-            <div className="ai-detections">
-              <div className="ai-detections-heading">
-                <h3>Identified brands</h3>
-                <span>
-                  {identifiedBrands.length} identified ·{" "}
-                  {result.brand_list.length} logo boxes
-                </span>
-              </div>
-              {result.brand_list.length === 0 ? (
-                <div className="empty-view ai-empty">
-                  <ScanSearch size={30} />
-                  <p>No eligible brand logos were detected in this frame.</p>
-                </div>
-              ) : identifiedBrands.length === 0 ? (
-                <div className="empty-view ai-empty">
-                  <ScanSearch size={30} />
-                  <p>
-                    Visible logos were detected, but their brand names could
-                    not be identified. Their boxes remain visible on the frame.
-                  </p>
-                </div>
-              ) : (
-                identifiedBrands.map((detection, index) => (
-                  <article
-                    className="ai-detection-row"
-                    key={`${detection.brand}-${index}`}
-                  >
-                    <div className="ai-detection-number">
-                      {String(index + 1).padStart(2, "0")}
-                    </div>
-                    <div className="ai-detection-copy">
-                      <strong>{detection.brand}</strong>
-                      {detection.location_category && (
-                        <span>{detection.location_category}</span>
-                      )}
-                      {detection.location_sub_category && (
-                        <span>{detection.location_sub_category}</span>
-                      )}
-                      <small>
-                        Bounding Box: [{detection.bbox_1000.join(", ")}]
-                      </small>
-                    </div>
-                  </article>
-                ))
-              )}
-            </div>
-            <p className="mapping-note">
-              Bounding boxes use normalized image-relative coordinates from
-              0–1000 on each axis. Boxes without a brand label indicate visible
-              logos that could not be identified.
-            </p>
-          </>
-        )}
-
-        {!frame && (
-          <div className="empty-view ai-info-empty">
-            <Film size={30} />
-            <p>Choose a frame number to load the original video image.</p>
-          </div>
-        )}
-        {error && <div className="error-banner">{error}</div>}
-      </aside>
-
-      <div className="workspace-visual-panel ai-visual-panel">
+        <button
+          type="button"
+          className="ai-analyze-button"
+          disabled={busy || loading || !frame}
+          onClick={() => void analyze()}
+        >
+          <Sparkles size={14} />
+          {busy ? "Working…" : "Analyze"}
+        </button>
+      </div>
+      <div
+        className="ai-image-stage"
+        style={frame ? { aspectRatio: `${frame.width} / ${frame.height}` } : undefined}
+      >
         {frame ? (
-          <div className="ai-image-panel">
-            <div className="panel-heading">
-              <div>
-                <span className="status-dot blue" />
-                <h3>Original video frame</h3>
-              </div>
-              <span className="state-label">
-                SAMPLE {formatNumber(frame.sample_number)}
-              </span>
-            </div>
-            <div className="ai-image-stage">
-              <div
-                className="ai-image-canvas"
-                style={{ aspectRatio: `${frame.width} / ${frame.height}` }}
-              >
-                <img
-                  src={`data:image/jpeg;base64,${frame.image}`}
-                  alt={`Golf broadcast frame ${frame.sample_number}`}
-                />
-                {result && (
-                  <svg
-                    className="ai-box-overlay"
-                    viewBox="0 0 1000 1000"
-                    preserveAspectRatio="none"
-                    aria-label="AI detected brand bounding boxes"
-                  >
-                  {result.brand_list.map((detection, index) => {
+          <FramePreview
+            title={`AI detected · Sample ${frame.sample_number}`}
+            width={frame.width}
+            height={frame.height}
+          >
+            <div
+              className="ai-image-canvas"
+              style={{ aspectRatio: `${frame.width} / ${frame.height}` }}
+            >
+              <img
+                src={`data:image/jpeg;base64,${currentResult?.annotated_image ?? frame.image}`}
+                alt={`Golf broadcast frame ${frame.sample_number}`}
+              />
+              {currentResult && !currentResult.annotated_image && (
+                <svg
+                  className="ai-box-overlay"
+                  viewBox="0 0 1000 1000"
+                  preserveAspectRatio="none"
+                  aria-label="AI detected brand bounding boxes"
+                >
+                  {currentResult.brand_list.map((detection, index) => {
                     const coordinates = detection.bbox_1000.map((value) =>
                       Number.isFinite(value)
                         ? Math.max(0, Math.min(1000, value))
@@ -341,26 +191,16 @@ export function AIDetectionPage({ session }: AIDetectionPageProps) {
                   })}
                 </svg>
               )}
-              </div>
             </div>
-            <div className="panel-footer">
-              <strong>
-                {frame.width} × {frame.height}
-              </strong>
-              <span>
-                {result
-                  ? "AI-generated boxes are overlaid on the original frame"
-                  : "Load a frame and run AI analysis"}
-              </span>
-            </div>
-          </div>
+          </FramePreview>
         ) : (
           <div className="empty-view">
-            <Film size={36} />
-            <p>Load a frame to display the original video image here.</p>
+            <Film size={28} />
+            <p>{loading ? "Loading frame…" : "Frame could not be loaded."}</p>
           </div>
         )}
       </div>
-    </section>
+      {error && <div className="error-banner ai-panel-error">{error}</div>}
+    </article>
   );
 }

@@ -1,11 +1,11 @@
 # Nexo Annotation Comparison Viewer
 
-A local web application for comparing the same sampled video frame with two annotation sources:
+A local web application for comparing the same sampled video frame across annotation and AI-detection sources:
 
 - **Unaudited**: annotations before human correction (CSV or XLSX/XLS)
 - **Audited**: annotations after human correction (CSV)
 
-The viewer reuses the existing annotation pipeline's mapping, coordinate conversion and label drawing conventions. The separate AI Advertisement Detection page analyzes a selected original video frame with OpenAI vision and does not use either annotation file.
+The viewer reuses the existing annotation pipeline's mapping, coordinate conversion and label drawing conventions. A shared review workspace can show **Unaudited | Audited**, **Unaudited | AI detected**, **Audited | AI detected**, or all three panels. The AI panel analyzes the original video frame with OpenAI vision and does not require either annotation file.
 
 ## Existing project assumptions retained
 
@@ -16,7 +16,7 @@ The viewer reuses the existing annotation pipeline's mapping, coordinate convers
 - `Hit Width`/`Hit Height` and centre coordinates are interpreted against a 720x576 reference canvas by default, scaled to the uploaded video's resolution.
 - `Filtered=Yes` rows and `On-screen=0` rows are excluded by default. The upload screen offers an option to include filtered rows; off-screen rows remain excluded, matching the previous script.
 - Multiple annotation rows with the same Image Name are all drawn on the selected sample.
-- Annotation Comparison navigates the sorted union of valid sample numbers listed in the audited or unaudited file. If a number appears in only one file, the other panel shows no annotations for that sample. AI Advertisement Detection continues to use every sampled video frame.
+- Annotation comparisons navigate the sorted union of valid sample numbers listed in the audited or unaudited file. If a number appears in only one file, the other annotation panel shows no annotations for that sample. When an AI panel is selected, any sampled video frame can be loaded. The horizontal frame-information bar can be collapsed to give the panels more room; frame selection stays beside the view buttons, with previous/next navigation below.
 
 **Important:** This preserves the previous two-second sampling formula that matched your Image Name 36 check. It does not use the alternate “every two raw video frames” interpretation.
 
@@ -51,7 +51,7 @@ Open http://localhost:5173.
 - `backend/app/main.py` configures the FastAPI application and HTTP routes.
 - `backend/app/annotation_service.py` loads and validates the Markdown taxonomy, parses uploaded annotations, and renders annotation boxes.
 - `backend/app/analysis_views.py` creates the overlapping AI image regions, maps detections to frame coordinates, and merges crop duplicates.
-- `frontend/src/App.tsx` owns the shared video-upload shell; `frontend/src/components/` contains the comparison and AI-detection screens. Shared API types, configuration, and formatting live in `frontend/src/types.ts`, `frontend/src/config.ts`, and `frontend/src/format.ts`.
+- `frontend/src/App.tsx` owns the shared video-upload shell; `frontend/src/components/ComparisonPage.tsx` provides the unified comparison workspace and `AIDetectionPage.tsx` renders its AI panel. Shared API types, configuration, and formatting live in `frontend/src/types.ts`, `frontend/src/config.ts`, and `frontend/src/format.ts`.
 - `data/` contains runtime data and usage logs; do not commit uploaded videos or generated session files.
 
 Run the backend regression tests from the project root after creating the backend virtual environment:
@@ -72,13 +72,14 @@ The refactoring keeps API routes, payloads, sampling, coordinate mapping, and AI
 
 ## AI Advertisement Detection
 
-The **source video is uploaded once** in the shared **Upload your source file** section. Both tabs use the same video session and sampling interval.
+The **source video is uploaded once** in the shared **Upload your source file** section. The annotation and AI panels use the same video session and sampling interval.
 
 1. Upload the video once in **Upload your source file**.
-2. Open **AI Advertisement Detection**. The page automatically uses the already-uploaded video; no second upload is required.
-3. Select a sampled frame number.
-4. Select **Analyze frame**. The backend uses the `OPENAI_API_KEY` configured in `backend/.env`.
-5. Review the AI-generated brand bounding boxes on the original frame and the identified brands.
+2. Select an AI comparison layout using the view buttons: **Unaudited | AI detected**, **Audited | AI detected**, or **All three**.
+3. Choose a sampled frame number using the control beside the view buttons. Use the previous/next controls below the views to step through annotation samples.
+4. Select **Analyze** in the AI panel. The backend uses the `OPENAI_API_KEY` configured in `backend/.env`.
+5. Review the AI-generated brand bounding boxes on the original frame. Below the Previous/Next controls, review box counts for the visible panels and the identified brands and taxonomy labels.
+6. Click any displayed frame to open a zoomable preview; use the zoom controls to inspect details.
 
 The backend sends the selected original frame to OpenAI using the configured vision model (defaults to `gpt-5.6`) and reasoning effort (defaults to `high`). Configure `OPENAI_VISION_MODEL` and `OPENAI_REASONING_EFFORT` in `backend/.env` if needed. The key stays on the backend and is never written to the usage log.
 
@@ -111,9 +112,8 @@ Startup does not copy the video; it reads the configured source file directly.
 The manual upload and replace-video workflows remain available.
 
 1. Upload the source video (`.mp4`, `.mov`, `.mkv`, `.avi`, `.m4v`) once in the shared **Upload your source file** section.
-2. The uploaded video is available to both tabs for the lifetime of the session.
-3. For **Annotation Comparison**, attach the audited CSV and unaudited CSV/Excel files in that tab.
-4. For **AI Advertisement Detection**, select a sampled frame and run the OpenAI vision prompt; no annotation exports are required.
+2. The uploaded video is available to all panels for the lifetime of the session.
+3. Attach the audited CSV and unaudited CSV/Excel files in the annotation setup section. AI detection can be used without annotation exports.
 
 The sampling interval defaults to 2 seconds and is shared by both workflows. Coordinate reference defaults to 720x576. `Image Name` base defaults to 1 to match the existing script.
 
@@ -122,11 +122,12 @@ The sampling interval defaults to 2 seconds and is shared by both workflows. Coo
 - `GET /api/health` — backend health
 - `POST /api/video-sessions` — upload one shared video and create a video session
 - `POST /api/sessions/{session_id}/annotations` — attach audited and unaudited files to the existing video session
-- `GET /api/sessions/{session_id}/frame/{sample_number}` — original sampled frame (base64 JPEG), used by AI detection
-- `POST /api/sessions/{session_id}/analyze/{sample_number}` — OpenAI vision analysis on the shared video; uses the backend `OPENAI_API_KEY` environment variable
+- `GET /api/sessions/{session_id}/review/{sample_number}` — original sampled frame and both annotation overlays, decoded from the video once for synchronized review
+- `GET /api/sessions/{session_id}/frame/{sample_number}` — original sampled frame (base64 JPEG), retained for compatibility
+- `POST /api/sessions/{session_id}/analyze/{sample_number}` — OpenAI vision analysis on the shared video; uses the backend `OPENAI_API_KEY` environment variable and saves the analyzed JPEG with AI bounding boxes and identified brand/taxonomy labels to `data/sessions/{session_id}/frames/analyzed/sample_{sample_number}.jpg`. Detection metadata is saved beside it as JSON. Repeated analysis requests reuse the saved sample without another OpenAI call. Older image-only saved samples are reused too, though their structured detection metadata is unavailable. Unidentified logos keep their boxes without an invented label.
 - `POST /api/sessions` — legacy combined upload endpoint retained for compatibility
 - `GET /api/sessions/{session_id}` — dataset/video summary
-- `GET /api/sessions/{session_id}/compare/{sample_number}` — two JPEGs (base64) and annotation counts for the same sample
+- `GET /api/sessions/{session_id}/compare/{sample_number}` — legacy comparison response with two JPEGs (base64) and annotation counts
 - `DELETE /api/sessions/{session_id}` — delete a session and its uploaded files
 
 ## Notes / limitations

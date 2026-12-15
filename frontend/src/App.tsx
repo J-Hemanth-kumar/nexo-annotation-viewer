@@ -3,19 +3,13 @@ import {
   ArrowLeft,
   ArrowRight,
   Film,
-  Layers3,
-  Sparkles,
   UploadCloud,
 } from "lucide-react";
-import { AIDetectionPage } from "./components/AIDetectionPage";
 import { ComparisonPage } from "./components/ComparisonPage";
 import { API_URL } from "./config";
 import type { Metadata } from "./types";
 
-type ActiveTab = "comparison" | "ai";
-
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>("comparison");
   const [video, setVideo] = useState<File | null>(null);
   const [interval, setInterval] = useState("2");
   const [metadata, setMetadata] = useState<Metadata | null>(null);
@@ -100,7 +94,6 @@ export default function App() {
     setMetadata(null);
     setVideo(null);
     setUploadError("");
-    setActiveTab("comparison");
   }
 
   return (
@@ -187,34 +180,11 @@ export default function App() {
       </section>
 
       {metadata && (
-        <>
-          <nav className="app-tabs">
-            <button
-              className={activeTab === "comparison" ? "active" : ""}
-              onClick={() => setActiveTab("comparison")}
-            >
-              <Layers3 size={16} /> Annotation Comparison
-            </button>
-            <button
-              className={activeTab === "ai" ? "active" : ""}
-              onClick={() => setActiveTab("ai")}
-            >
-              <Sparkles size={16} /> AI Advertisement Detection
-            </button>
-          </nav>
-          {activeTab === "comparison" ? (
-            <ComparisonPage
-              key={metadata.session_id}
-              metadata={metadata}
-              onReady={setMetadata}
-            />
-          ) : (
-            <AIDetectionPage
-              key={metadata.session_id}
-              session={metadata}
-            />
-          )}
-        </>
+        <ComparisonPage
+          key={metadata.session_id}
+          metadata={metadata}
+          onReady={setMetadata}
+        />
       )}
 
       <footer>

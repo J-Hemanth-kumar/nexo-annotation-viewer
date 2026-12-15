@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   FileSpreadsheet,
   Film,
   Gauge,
@@ -11,7 +13,50 @@ import {
 } from "lucide-react";
 import { API_URL } from "../config";
 import { formatNumber, formatTimestamp } from "../format";
-import type { Comparison, Metadata } from "../types";
+import type { AIResult, Metadata, ReviewFrame } from "../types";
+import { AIDetectionPage } from "./AIDetectionPage";
+import { FramePreview } from "./FramePreview";
+
+type ComparisonView =
+  | "unaudited-audited"
+  | "unaudited-ai"
+  | "audited-ai"
+  | "all";
+
+type ReviewPanel = "unaudited" | "audited" | "ai";
+
+const VIEW_OPTIONS: {
+  value: ComparisonView;
+  label: string;
+  panels: ReviewPanel[];
+}[] = [
+  {
+    value: "unaudited-audited",
+    label: "Unaudited | Audited",
+    panels: ["unaudited", "audited"],
+  },
+  {
+    value: "unaudited-ai",
+    label: "Unaudited | AI detected",
+    panels: ["unaudited", "ai"],
+  },
+  {
+    value: "audited-ai",
+    label: "Audited | AI detected",
+    panels: ["audited", "ai"],
+  },
+  {
+    value: "all",
+    label: "Unaudited | Audited | AI detected",
+    panels: ["unaudited", "audited", "ai"],
+  },
+];
+
+const PANEL_STATUS_COLOR: Record<ReviewPanel, string> = {
+  unaudited: "orange",
+  audited: "green",
+  ai: "blue",
+};
 
 type ComparisonPageProps = {
   metadata: Metadata;
@@ -27,12 +72,35 @@ export function ComparisonPage({
   const [coordinateWidth, setCoordinateWidth] = useState("720");
   const [coordinateHeight, setCoordinateHeight] = useState("576");
   const [includeFiltered, setIncludeFiltered] = useState(false);
-  const [comparison, setComparison] = useState<Comparison | null>(null);
+  const [comparison, setComparison] = useState<ReviewFrame | null>(null);
+  const [aiResult, setAiResult] = useState<AIResult | null>(null);
   const [frameInput, setFrameInput] = useState("1");
+  const [selectedSample, setSelectedSample] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [frameInfoCollapsed, setFrameInfoCollapsed] = useState(false);
+  const [view, setView] = useState<ComparisonView>("unaudited-audited");
 
   const canAttach = Boolean(audited && unaudited && !busy);
+  const visiblePanels: ReviewPanel[] =
+    view === "all"
+      ? ["unaudited", "audited", "ai"] as const
+      : view === "unaudited-audited"
+        ? ["unaudited", "audited"] as const
+        : view === "unaudited-ai"
+          ? ["unaudited", "ai"] as const
+          : ["audited", "ai"] as const;
+  const hasAi = view !== "unaudited-audited";
+  const currentComparison =
+    comparison?.sample_number === selectedSample ? comparison : null;
+  const currentAiResult =
+    aiResult?.sample_number === selectedSample ? aiResult : null;
+  const identifiedBrands =
+    currentAiResult?.brand_list.filter((detection) => detection.brand?.trim()) ??
+    [];
+  const updateAIResult = useCallback((result: AIResult | null) => {
+    setAiResult(result);
+  }, []);
   const comparisonIndex = comparison
     ? metadata.comparison_frames.indexOf(comparison.sample_number)
     : -1;
@@ -85,10 +153,10 @@ export function ComparisonPage({
 
       onReady(data);
       if (data.comparison_frames.length) {
-        await loadFrame(data.comparison_frames[0], data.comparison_frames);
+        await loadFrame(data.comparison_frames[0], data.comparison_frames, true);
       } else {
         setComparison(null);
-        setFrameInput("");
+        setFrameInput("1");
         setError(
           "No valid Image Name frame numbers from either annotation file match this video.",
         );
@@ -107,24 +175,44 @@ export function ComparisonPage({
   async function loadFrame(
     sampleNumber: number,
     availableFrames = metadata.comparison_frames,
+    annotationsReady = metadata.annotations_ready,
   ) {
     if (
       !Number.isInteger(sampleNumber) ||
-      !availableFrames.includes(sampleNumber)
+      sampleNumber < 1 ||
+      sampleNumber > metadata.total_sampled_frames
+    ) {
+      setError(
+        `Enter a frame number from 1 to ${metadata.total_sampled_frames}.`,
+      );
+      return;
+    }
+    if (
+      annotationsReady &&
+      !availableFrames.includes(sampleNumber) &&
+      !hasAi
     ) {
       setError("Enter a frame number listed in either annotation file.");
       return;
     }
 
+    setFrameInput(String(sampleNumber));
+    setSelectedSample(sampleNumber);
+    setComparison(null);
+    if (sampleNumber !== selectedSample) {
+      setAiResult(null);
+    }
+    setError("");
+
     setBusy(true);
     setError("");
     try {
       const response = await fetch(
-        `${API_URL}/api/sessions/${metadata.session_id}/compare/${sampleNumber}`,
+        `${API_URL}/api/sessions/${metadata.session_id}/review/${sampleNumber}`,
       );
       const data = await response.json();
       if (!response.ok) {
-        throw new Error(data.detail || "Could not load comparison frame");
+        throw new Error(data.detail || "Could not load review frame");
       }
 
       setComparison(data);
@@ -133,7 +221,7 @@ export function ComparisonPage({
       setError(
         requestError instanceof Error
           ? requestError.message
-          : "Could not load comparison frame",
+          : "Could not load review frame",
       );
     } finally {
       setBusy(false);
@@ -164,8 +252,7 @@ export function ComparisonPage({
     );
   }
 
-  if (!metadata.annotations_ready) {
-    return (
+  const annotationSetup = !metadata.annotations_ready && (
       <section className="setup-card">
         <div className="section-heading">
           <div>
@@ -235,209 +322,245 @@ export function ComparisonPage({
             </button>
           </div>
         </form>
-        {error && <div className="error-banner">{error}</div>}
       </section>
-    );
-  }
+  );
 
   return (
-    <section className="comparison-workspace">
-      <aside className="workspace-info-panel comparison-info-panel">
-        <div className="viewer-toolbar comparison-toolbar">
-          <div>
-            <span className="step">03 / ANNOTATION COMPARISON</span>
-            <h2>Inspect a sampled frame</h2>
-            <p className="subtle-note">
-              Review the original annotations before and after human
-              correction.
-            </p>
-          </div>
-          <form
-            className="frame-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void loadFrame(Number(frameInput));
-            }}
-          >
-            <label htmlFor="frame-number">FRAME NUMBER</label>
-            <input
-              id="frame-number"
-              type="number"
-              min="1"
-              max={metadata.total_sampled_frames}
-              value={frameInput}
-              onChange={(event) => setFrameInput(event.target.value)}
-            />
-            <span className="range">
-              {formatNumber(metadata.comparison_frames.length)} listed
-            </span>
-            <button
-              className="primary"
-              disabled={busy || metadata.comparison_frames.length === 0}
-            >
-              Compare
-            </button>
-          </form>
-        </div>
-
-        <div className="comparison-stats-grid">
-          <div className="stat-card highlight">
-            <span>
-              <Film size={17} /> COMPARISON FRAMES
-            </span>
-            <strong>{formatNumber(metadata.comparison_frames.length)}</strong>
-            <small>Listed in either annotation file</small>
-          </div>
-          <div className="stat-card">
-            <span>
-              <Layers3 size={17} /> UNAUDITED
-            </span>
-            <strong>{formatNumber(metadata.unaudited.annotated_frames)}</strong>
-            <small>
-              {formatNumber(metadata.unaudited.boxes_used)} bounding boxes
-            </small>
-          </div>
-          <div className="stat-card">
-            <span>
-              <CheckCircle2 size={17} /> AUDITED
-            </span>
-            <strong>{formatNumber(metadata.audited.annotated_frames)}</strong>
-            <small>
-              {formatNumber(metadata.audited.boxes_used)} bounding boxes
-            </small>
-          </div>
-          <div className="stat-card">
-            <span>
-              <Gauge size={17} /> VIDEO
-            </span>
-            <strong>
-              {metadata.fps.toFixed(2)} <small>FPS</small>
-            </strong>
-            <small>
-              {metadata.video_width} × {metadata.video_height}
-            </small>
-          </div>
-        </div>
-
-        {comparison && (
-          <div className="frame-meta comparison-frame-meta">
-            <div>
-              <b>Sample {formatNumber(comparison.sample_number)}</b>
-              <span>
-                Video time {formatTimestamp(comparison.timestamp_seconds)}
-              </span>
-              <span>
-                Source frame index {formatNumber(comparison.source_frame_index)}
-              </span>
+    <>
+      {annotationSetup}
+      <section
+        className={`frame-info-bar ${frameInfoCollapsed ? "collapsed" : ""}`}
+      >
+        <button
+          type="button"
+          className="frame-info-toggle"
+          aria-expanded={!frameInfoCollapsed}
+          aria-label={
+            frameInfoCollapsed
+              ? "Expand frame information"
+              : "Collapse frame information"
+          }
+          onClick={() => setFrameInfoCollapsed((collapsed) => !collapsed)}
+        >
+          <span>
+            <span className="step">FRAME INFORMATION</span>
+            <strong>Sample {formatNumber(selectedSample)}</strong>
+          </span>
+          {frameInfoCollapsed ? (
+            <ChevronDown size={18} />
+          ) : (
+            <ChevronUp size={18} />
+          )}
+        </button>
+        {!frameInfoCollapsed && (
+          <div className="frame-info-content" id="frame-info-content">
+            <div className="frame-info-toolbar">
+              <div>
+                <span className="step">03 / SHARED REVIEW</span>
+                <h2>Inspect a sampled frame</h2>
+              </div>
             </div>
-            <span className="progress-label">
-              {comparisonIndex + 1} OF{" "}
-              {formatNumber(metadata.comparison_frames.length)} COMPARISON
-              FRAMES
-            </span>
+
+            <div className="comparison-stats-grid">
+              <div className="stat-card highlight">
+                <span>
+                  <Film size={17} /> COMPARISON FRAMES
+                </span>
+                <strong>
+                  {formatNumber(metadata.comparison_frames.length)}
+                </strong>
+                <small>Listed in either annotation file</small>
+              </div>
+              <div className="stat-card">
+                <span>
+                  <Layers3 size={17} /> UNAUDITED
+                </span>
+                <strong>
+                  {formatNumber(metadata.unaudited.annotated_frames)}
+                </strong>
+                <small>
+                  {formatNumber(metadata.unaudited.boxes_used)} bounding boxes
+                </small>
+              </div>
+              <div className="stat-card">
+                <span>
+                  <CheckCircle2 size={17} /> AUDITED
+                </span>
+                <strong>{formatNumber(metadata.audited.annotated_frames)}</strong>
+                <small>
+                  {formatNumber(metadata.audited.boxes_used)} bounding boxes
+                </small>
+              </div>
+              <div className="stat-card">
+                <span>
+                  <Gauge size={17} /> VIDEO
+                </span>
+                <strong>
+                  {metadata.fps.toFixed(2)} <small>FPS</small>
+                </strong>
+                <small>
+                  {metadata.video_width} × {metadata.video_height}
+                </small>
+              </div>
+            </div>
+
+            {comparison && (
+              <div className="frame-meta comparison-frame-meta">
+                <div>
+                  <b>Sample {formatNumber(comparison.sample_number)}</b>
+                  <span>
+                    Video time {formatTimestamp(comparison.timestamp_seconds)}
+                  </span>
+                  <span>
+                    Source frame index{" "}
+                    {formatNumber(comparison.source_frame_index)}
+                  </span>
+                </div>
+                {comparisonIndex >= 0 && (
+                  <span className="progress-label">
+                    {comparisonIndex + 1} OF{" "}
+                    {formatNumber(metadata.comparison_frames.length)}{" "}
+                    COMPARISON FRAMES
+                  </span>
+                )}
+              </div>
+            )}
+
+            {error && <div className="error-banner">{error}</div>}
           </div>
         )}
-
-        <div className="navigation comparison-navigation">
+      </section>
+      <div
+        className="review-view-switcher"
+        role="group"
+        aria-label="Comparison layout"
+      >
+        <span>VIEW</span>
+        {VIEW_OPTIONS.map((option) => (
           <button
-            className="secondary"
-            disabled={busy || comparisonIndex <= 0}
-            onClick={() => {
-              if (comparisonIndex > 0) {
-                void loadFrame(metadata.comparison_frames[comparisonIndex - 1]);
-              }
-            }}
+            type="button"
+            className={`view-layout-button ${view === option.value ? "active" : ""}`}
+            aria-label={option.label}
+            aria-pressed={view === option.value}
+            title={option.label}
+            onClick={() => setView(option.value)}
+            key={option.value}
           >
-            <ArrowLeft size={16} /> Previous
+            <span
+              className={`view-layout-icon panel-count-${option.panels.length}`}
+              aria-hidden="true"
+            >
+              {option.panels.map((panel) => (
+                <span
+                  className={`view-layout-pane ${PANEL_STATUS_COLOR[panel]}`}
+                  key={panel}
+                />
+              ))}
+            </span>
           </button>
-          <div className="nav-track">
-            <div style={{ width: progress || "0%" }} />
-          </div>
+        ))}
+        <form
+          className="frame-form review-frame-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void loadFrame(Number(frameInput));
+          }}
+        >
+          <label htmlFor="frame-number">FRAME</label>
+          <input
+            id="frame-number"
+            type="number"
+            min="1"
+            max={metadata.total_sampled_frames}
+            value={frameInput}
+            onChange={(event) => setFrameInput(event.target.value)}
+          />
+          <span className="range">
+            {metadata.annotations_ready
+              ? `${formatNumber(metadata.comparison_frames.length)} listed`
+              : `${formatNumber(metadata.total_sampled_frames)} total`}
+          </span>
           <button
-            className="secondary"
+            className="primary"
             disabled={
               busy ||
-              comparisonIndex < 0 ||
-              comparisonIndex >= metadata.comparison_frames.length - 1
+              (metadata.annotations_ready &&
+                !hasAi &&
+                metadata.comparison_frames.length === 0)
             }
-            onClick={() => {
-              if (
-                comparisonIndex >= 0 &&
-                comparisonIndex < metadata.comparison_frames.length - 1
-              ) {
-                void loadFrame(metadata.comparison_frames[comparisonIndex + 1]);
-              }
-            }}
           >
-            Next <ArrowRight size={16} />
+            {hasAi ? "Load frame" : "Compare"}
           </button>
-        </div>
-
-        <p className="mapping-note">
-          Both panels use the shared uploaded video. Mapping:{" "}
-          <code>
-            source frame = round((sample number − 1) × interval × FPS)
-          </code>
-          .
-        </p>
-        {error && <div className="error-banner">{error}</div>}
-      </aside>
-
-      <div className="workspace-visual-panel comparison-visual-panel">
-        {comparison ? (
+        </form>
+      </div>
+      <section className="comparison-workspace">
+      <div
+        className={`workspace-visual-panel comparison-visual-panel panel-count-${visiblePanels.length}`}
+      >
+        {comparison || hasAi ? (
           <div className="comparison-stack">
-            <article className="image-panel unaudited">
-              <div className="panel-heading">
-                <div>
-                  <span className="status-dot orange" />
-                  <h3>Unaudited</h3>
-                </div>
-                <span className="state-label">BEFORE HUMAN CORRECTION</span>
-              </div>
-              <div className="image-wrap">
-                <img
-                  src={`data:image/jpeg;base64,${comparison.unaudited.image}`}
-                  alt="Unaudited annotation overlay"
-                />
-              </div>
-              <div className="panel-footer">
-                <strong>
-                  {formatNumber(comparison.unaudited.box_count)}{" "}
-                  <small>BOXES</small>
-                </strong>
-                <span>
-                  {comparison.unaudited.box_count
-                    ? "Original annotation labels"
-                    : "No annotations for this sample"}
-                </span>
-              </div>
-            </article>
-            <article className="image-panel audited">
-              <div className="panel-heading">
-                <div>
-                  <span className="status-dot green" />
-                  <h3>Audited</h3>
-                </div>
-                <span className="state-label">AFTER HUMAN CORRECTION</span>
-              </div>
-              <div className="image-wrap">
-                <img
-                  src={`data:image/jpeg;base64,${comparison.audited.image}`}
-                  alt="Audited annotation overlay"
-                />
-              </div>
-              <div className="panel-footer">
-                <strong>
-                  {formatNumber(comparison.audited.box_count)}{" "}
-                  <small>BOXES</small>
-                </strong>
-                <span>
-                  {comparison.audited.box_count
-                    ? "Human-reviewed annotation labels"
-                    : "No annotations for this sample"}
-                </span>
-              </div>
-            </article>
+            {visiblePanels.map((panel) => {
+              if (panel === "ai") {
+                return (
+                  <AIDetectionPage
+                    key="ai"
+                    session={metadata}
+                    frame={currentComparison}
+                    loading={busy}
+                    onResultChange={updateAIResult}
+                  />
+                );
+              }
+
+              const hasAnnotationSample =
+                metadata.annotations_ready &&
+                metadata.comparison_frames.includes(selectedSample);
+              const side = hasAnnotationSample
+                ? currentComparison?.[panel]
+                : null;
+              const title = panel === "unaudited" ? "Unaudited" : "Audited";
+              const color = panel === "unaudited" ? "orange" : "green";
+              const description =
+                panel === "unaudited"
+                  ? "BEFORE HUMAN CORRECTION"
+                  : "AFTER HUMAN CORRECTION";
+              return (
+                <article className={`image-panel ${panel}`} key={panel}>
+                  <div className="panel-heading">
+                    <div>
+                      <span className={`status-dot ${color}`} />
+                      <h3>{title}</h3>
+                    </div>
+                    <span className="state-label">{description}</span>
+                  </div>
+                  <div className="image-wrap">
+                    {side?.image ? (
+                      <FramePreview
+                        title={`${title} · Sample ${selectedSample}`}
+                        width={metadata.video_width}
+                        height={metadata.video_height}
+                      >
+                        <img
+                          src={`data:image/jpeg;base64,${side.image}`}
+                          alt={`${title} annotation overlay`}
+                        />
+                      </FramePreview>
+                    ) : (
+                      <div className="empty-view">
+                        <Film size={28} />
+                        <p>
+                          {!metadata.annotations_ready
+                            ? "Attach annotation files to display this source."
+                            : hasAnnotationSample
+                              ? "Loading annotation frame…"
+                              : "No annotation data for this sample."}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
           </div>
         ) : (
           <div className="empty-view">
@@ -450,6 +573,120 @@ export function ComparisonPage({
           </div>
         )}
       </div>
-    </section>
+      </section>
+      <div className="navigation comparison-navigation review-navigation">
+        <button
+          className="secondary"
+          disabled={busy || comparisonIndex <= 0}
+          onClick={() => {
+            if (comparisonIndex > 0) {
+              void loadFrame(metadata.comparison_frames[comparisonIndex - 1]);
+            }
+          }}
+        >
+          <ArrowLeft size={16} /> Previous
+        </button>
+        <div className="nav-track">
+          <div style={{ width: progress || "0%" }} />
+        </div>
+        <button
+          className="secondary"
+          disabled={
+            busy ||
+            comparisonIndex < 0 ||
+            comparisonIndex >= metadata.comparison_frames.length - 1
+          }
+          onClick={() => {
+            if (
+              comparisonIndex >= 0 &&
+              comparisonIndex < metadata.comparison_frames.length - 1
+            ) {
+              void loadFrame(metadata.comparison_frames[comparisonIndex + 1]);
+            }
+          }}
+        >
+          Next <ArrowRight size={16} />
+        </button>
+      </div>
+      <section className="review-results">
+        <div
+          className={`review-box-counts panel-count-${visiblePanels.length}`}
+        >
+          {visiblePanels.map((panel) => {
+            const count =
+              panel === "ai"
+                ? currentAiResult?.cached_image_only
+                  ? undefined
+                  : currentAiResult?.brand_list.length
+                : currentComparison?.[panel].box_count ??
+                  (metadata.comparison_frames.includes(selectedSample)
+                    ? undefined
+                    : 0);
+            const label =
+              panel === "unaudited"
+                ? "Unaudited"
+                : panel === "audited"
+                  ? "Audited"
+                  : "AI detected";
+            const labels =
+              panel === "ai"
+                ? identifiedBrands.map((detection) =>
+                    [
+                      detection.brand?.trim(),
+                      detection.location_category?.trim(),
+                      detection.location_sub_category?.trim(),
+                    ]
+                      .filter(Boolean)
+                      .join("-"),
+                  )
+                : currentComparison?.[panel].labels ?? [];
+            const emptyLabelsMessage =
+              panel === "ai"
+                ? !currentAiResult
+                  ? "Analyze this frame to identify brands and labels."
+                  : currentAiResult.cached_image_only
+                    ? "This saved frame contains its labels, but detection details are unavailable."
+                  : currentAiResult.brand_list.length
+                    ? "Logos were detected, but their brand names could not be identified."
+                    : "No eligible brand logos were detected in this frame."
+                : currentComparison
+                  ? "No labels identified for this frame."
+                  : "Load a frame to show its labels.";
+            return (
+              <div
+                className={`review-box-count-card ${panel}`}
+                key={`${panel}-box-count`}
+              >
+                <span>{label} boxes</span>
+                <strong>
+                  {count === undefined ? "—" : formatNumber(count)}
+                </strong>
+                <small>
+                  {panel === "ai"
+                    ? currentAiResult?.cached_image_only
+                      ? "Saved analyzed frame"
+                      : currentAiResult
+                      ? "Detected logo boxes"
+                      : "Analyze to count logos"
+                    : "Annotation boxes"}
+                </small>
+                <div className="review-box-identifications">
+                  <span>Identified brands and labels</span>
+                  {labels.length ? (
+                    <div className="review-box-labels">
+                      {labels.map((item, index) => (
+                        <span key={`${item}-${index}`}>{item}</span>
+                      ))}
+                    </div>
+                  ) : (
+                    <small>{emptyLabelsMessage}</small>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </>
   );
 }

@@ -31,7 +31,6 @@ from .annotation_service import (
     load_annotation_file,
     load_golf_prompt_and_taxonomy,
     normalize_taxonomy_category,
-    stable_color,
 )
 
 logger = logging.getLogger("uvicorn.error")
@@ -56,6 +55,8 @@ UNIDENTIFIED_BRAND_LABELS = {
     "n/a",
     "null",
 }
+AI_DETECTION_BOX_COLOR_BGR = (248, 189, 56)
+AI_DETECTION_LABEL_COLOR_BGR = (56, 35, 16)
 
 DATA_DIR = Path(os.getenv("DATA_DIR", str(ROOT / "data" / "sessions")))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -158,6 +159,23 @@ def save_frame_bytes(destination: Path, image_bytes: bytes) -> None:
 
     try:
         temporary_path.write_bytes(image_bytes)
+        temporary_path.replace(destination)
+    finally:
+        if temporary_path.exists():
+            temporary_path.unlink(missing_ok=True)
+
+
+def save_json_file(destination: Path, data: dict[str, Any]) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = destination.with_name(
+        f".{destination.stem}.{uuid.uuid4().hex}.tmp"
+    )
+
+    try:
+        temporary_path.write_text(
+            json.dumps(data, ensure_ascii=False),
+            encoding="utf-8",
+        )
         temporary_path.replace(destination)
     finally:
         if temporary_path.exists():
@@ -619,6 +637,121 @@ def get_metadata(session_id: str):
     return build_metadata(session)
 
 
+def _render_annotation_sides(
+    session: dict[str, Any],
+    sample_number: int,
+    frame: Any,
+) -> dict[str, dict[str, Any]]:
+    results = {}
+    for key in ("unaudited", "audited"):
+        annotations = session.get(key, {}).get(sample_number, [])
+        annotated = draw_annotations(
+            frame.copy(),
+            annotations,
+            session["coordinate_width"],
+            session["coordinate_height"],
+        )
+        frame_path = (
+            session["folder"]
+            / "frames"
+            / "compare"
+            / f"sample_{sample_number}_{key}.jpg"
+        )
+        image_bytes = encode_and_save_frame(
+            annotated,
+            frame_path,
+            quality=88,
+        )
+        results[key] = {
+            "image": base64.b64encode(image_bytes).decode("ascii"),
+            "box_count": len(annotations),
+            "labels": [annotation["label"] for annotation in annotations],
+        }
+    return results
+
+
+def _draw_ai_detections(
+    frame: Any,
+    detections: list[dict[str, Any]],
+) -> Any:
+    frame_height, frame_width = frame.shape[:2]
+
+    for detection in detections:
+        x1, y1, x2, y2 = detection["bbox_1000"]
+        x1 = max(0, min(frame_width - 1, math.floor(x1 * frame_width / 1000)))
+        y1 = max(0, min(frame_height - 1, math.floor(y1 * frame_height / 1000)))
+        x2 = max(0, min(frame_width - 1, math.ceil(x2 * frame_width / 1000)))
+        y2 = max(0, min(frame_height - 1, math.ceil(y2 * frame_height / 1000)))
+        if x2 <= x1 or y2 <= y1:
+            continue
+
+        label = "-".join(
+            value.strip()
+            for value in (
+                detection.get("brand"),
+                detection.get("location_category"),
+                detection.get("location_sub_category"),
+            )
+            if isinstance(value, str) and value.strip()
+        )
+        cv2.rectangle(
+            frame,
+            (x1, y1),
+            (x2, y2),
+            AI_DETECTION_BOX_COLOR_BGR,
+            2,
+        )
+
+        if not label:
+            continue
+
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        scale = 0.48
+        thickness = 1
+        (text_width, text_height), baseline = cv2.getTextSize(
+            label,
+            font,
+            scale,
+            thickness,
+        )
+        if text_width > frame_width - 8:
+            scale = max(0.25, scale * (frame_width - 8) / max(text_width, 1))
+            (text_width, text_height), baseline = cv2.getTextSize(
+                label,
+                font,
+                scale,
+                thickness,
+            )
+
+        text_x = max(0, min(x1, frame_width - text_width - 6))
+        text_y = y1 - 6
+        if text_y - text_height - baseline < 0:
+            text_y = min(frame_height - baseline - 2, y1 + text_height + 8)
+
+        cv2.rectangle(
+            frame,
+            (text_x, max(0, text_y - text_height - baseline - 4)),
+            (
+                min(frame_width - 1, text_x + text_width + 6),
+                min(frame_height - 1, text_y + baseline + 3),
+            ),
+            AI_DETECTION_LABEL_COLOR_BGR,
+            -1,
+        )
+        cv2.putText(
+            frame,
+            label,
+            (text_x + 3, text_y),
+            font,
+            scale,
+            (255, 255, 255),
+            thickness,
+            cv2.LINE_AA,
+        )
+
+    return frame
+
+
 @app.get("/api/sessions/{session_id}/compare/{sample_number}")
 def compare_frame(session_id: str, sample_number: int):
     session = SESSIONS.get(session_id)
@@ -646,49 +779,15 @@ def compare_frame(session_id: str, sample_number: int):
         raise HTTPException(404, "Could not decode the requested video sample.")
 
     timestamp = (sample_number - 1) * session["interval"]
-    results = {}
-    for key in ("unaudited", "audited"):
-
-        annotations = session[key].get(sample_number, [])
-
-        # Draw the existing CSV/XLSX annotations.
-        annotated = draw_annotations(
-            frame.copy(),
-            annotations,
-            session["coordinate_width"],
-            session["coordinate_height"]
-        )
-
-        # Save each comparison frame separately.
-        frame_path = (
-            session["folder"]
-            / "frames"
-            / "compare"
-            / f"sample_{sample_number}_{key}.jpg"
-        )
-
-        image_bytes = encode_and_save_frame(
-            annotated,
-            frame_path,
-            quality=88
-        )
-
-        results[key] = {
-            "image": base64.b64encode(image_bytes).decode("ascii"),
-            "box_count": len(annotations),
-            "labels": [a["label"] for a in annotations],
-        }
+    results = _render_annotation_sides(session, sample_number, frame)
     return {"sample_number": sample_number, "timestamp_seconds": round(timestamp, 3),
             "source_frame_index": source_index, "unaudited": results["unaudited"],
             "audited": results["audited"]}
 
 
 def read_source_sample(session_id: str, session: dict[str, Any], sample_number: int):
-    if sample_number < 1 or sample_number > session["total_samples"]:
-        raise HTTPException(422, f"Frame number must be between 1 and {session['total_samples']}.")
     source_index = int(round((sample_number - 1) * session["interval"] * session["fps"]))
-    if source_index >= session["total_frames"]:
-        raise HTTPException(404, "The selected sample falls outside the readable video frames.")
+    validate_sample_number(session, sample_number, source_index)
     with VIDEO_LOCKS[session_id]:
         cap = cv2.VideoCapture(str(session["video_path"]))
         if not cap.isOpened():
@@ -699,6 +798,123 @@ def read_source_sample(session_id: str, session: dict[str, Any], sample_number: 
     if not ok:
         raise HTTPException(404, "Could not decode the requested video sample.")
     return frame, source_index
+
+
+def validate_sample_number(
+    session: dict[str, Any],
+    sample_number: int,
+    source_index: int | None = None,
+) -> int:
+    if sample_number < 1 or sample_number > session["total_samples"]:
+        raise HTTPException(
+            422,
+            f"Frame number must be between 1 and {session['total_samples']}.",
+        )
+    if source_index is None:
+        source_index = int(
+            round((sample_number - 1) * session["interval"] * session["fps"])
+        )
+    if source_index >= session["total_frames"]:
+        raise HTTPException(
+            404,
+            "The selected sample falls outside the readable video frames.",
+        )
+    return source_index
+
+
+def load_cached_ai_analysis(
+    session: dict[str, Any],
+    sample_number: int,
+    source_index: int,
+) -> dict[str, Any] | None:
+    analyzed_dir = session["folder"] / "frames" / "analyzed"
+    image_path = analyzed_dir / f"sample_{sample_number}.jpg"
+    metadata_path = analyzed_dir / f"sample_{sample_number}.json"
+    if not image_path.is_file() and not metadata_path.is_file():
+        return None
+
+    if metadata_path.is_file():
+        try:
+            result = json.loads(metadata_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(
+                500,
+                "Could not read the saved AI analysis for this frame.",
+            ) from exc
+        if (
+            not isinstance(result, dict)
+            or result.get("sample_number") != sample_number
+            or not isinstance(result.get("brand_list"), list)
+            or not isinstance(result.get("model"), str)
+        ):
+            raise HTTPException(
+                500,
+                "The saved AI analysis for this frame is invalid.",
+            )
+        cached_result = result
+        cached_result["cached_image_only"] = False
+    else:
+        cached_result = {
+            "sample_number": sample_number,
+            "timestamp_seconds": round(
+                (sample_number - 1) * session["interval"],
+                3,
+            ),
+            "source_frame_index": source_index,
+            "brand_list": [],
+            "model": "",
+            "cached_image_only": True,
+        }
+
+    if image_path.is_file():
+        try:
+            cached_result["annotated_image"] = base64.b64encode(
+                image_path.read_bytes()
+            ).decode("ascii")
+        except OSError as exc:
+            raise HTTPException(
+                500,
+                "Could not read the saved AI frame image.",
+            ) from exc
+
+    return cached_result
+
+
+@app.get("/api/sessions/{session_id}/review/{sample_number}")
+def get_review_frame(session_id: str, sample_number: int):
+    session = SESSIONS.get(session_id)
+    if not session:
+        raise HTTPException(404, "Video session not found. Upload the video again.")
+
+    frame, source_index = read_source_sample(session_id, session, sample_number)
+    success, encoded = cv2.imencode(
+        ".jpg",
+        frame,
+        [int(cv2.IMWRITE_JPEG_QUALITY), 90],
+    )
+    if not success:
+        raise HTTPException(500, "Could not encode the requested video frame.")
+
+    if (
+        session.get("annotations_ready", False)
+        and sample_number in get_comparison_frames(session)
+    ):
+        sides = _render_annotation_sides(session, sample_number, frame)
+    else:
+        sides = {
+            key: {"image": "", "box_count": 0, "labels": []}
+            for key in ("unaudited", "audited")
+        }
+    return {
+        "sample_number": sample_number,
+        "timestamp_seconds": round((sample_number - 1) * session["interval"], 3),
+        "source_frame_index": source_index,
+        "image": base64.b64encode(encoded.tobytes()).decode("ascii"),
+        "width": int(frame.shape[1]),
+        "height": int(frame.shape[0]),
+        "unaudited": sides["unaudited"],
+        "audited": sides["audited"],
+    }
 
 
 @app.get("/api/sessions/{session_id}/frame/{sample_number}")
@@ -721,8 +937,22 @@ def get_ai_frame(session_id: str, sample_number: int):
 
 @app.post("/api/sessions/{session_id}/analyze/{sample_number}")
 def analyze_ai_frame(session_id: str, sample_number: int):
+    session = SESSIONS.get(session_id)
+    if not session:
+        raise HTTPException(
+            status_code=404,
+            detail="Video session not found. Upload the video again."
+        )
 
-    # 1. Validate backend OpenAI configuration
+    source_index = validate_sample_number(session, sample_number)
+    cached_result = load_cached_ai_analysis(
+        session,
+        sample_number,
+        source_index,
+    )
+    if cached_result is not None:
+        return cached_result
+
     if not OPENAI_API_KEY:
         raise HTTPException(
             status_code=503,
@@ -732,16 +962,6 @@ def analyze_ai_frame(session_id: str, sample_number: int):
             )
         )
 
-    # 2. Validate video session
-    session = SESSIONS.get(session_id)
-
-    if not session:
-        raise HTTPException(
-            status_code=404,
-            detail="Video session not found. Upload the video again."
-        )
-
-    # 3. Read the selected original video frame
     frame, source_index = read_source_sample(
         session_id,
         session,
@@ -759,18 +979,6 @@ def analyze_ai_frame(session_id: str, sample_number: int):
         frame_height,
         sample_number
     )
-
-    success, encoded = cv2.imencode(
-        ".jpg",
-        frame,
-        [int(cv2.IMWRITE_JPEG_QUALITY), 92]
-    )
-
-    if not success:
-        raise HTTPException(
-            status_code=500,
-            detail="Could not encode the requested video frame."
-        )
 
     try:
         analysis_views = build_analysis_views(frame)
@@ -1164,23 +1372,14 @@ def analyze_ai_frame(session_id: str, sample_number: int):
             len(cleaned),
         )
 
-        # 11. Save the original extracted frame after successful AI analysis.
-        # The frontend continues to render AI bounding boxes and labels as overlays.
-
+        # 11. Save the extracted frame with the validated AI boxes and labels.
         analyzed_frame_path = (
             session["folder"]
             / "frames"
             / "analyzed"
             / f"sample_{sample_number}.jpg"
         )
-
-        save_frame_bytes(
-            analyzed_frame_path,
-            encoded.tobytes()
-        )
-
-        # 12. Return only brand detections and shared frame metadata.
-        return {
+        analysis_result = {
             "sample_number": sample_number,
             "timestamp_seconds": round(
                 (sample_number - 1) * session["interval"],
@@ -1188,7 +1387,23 @@ def analyze_ai_frame(session_id: str, sample_number: int):
             ),
             "source_frame_index": source_index,
             "brand_list": cleaned,
-            "model": OPENAI_VISION_MODEL
+            "model": OPENAI_VISION_MODEL,
+        }
+        save_json_file(
+            analyzed_frame_path.with_suffix(".json"),
+            analysis_result,
+        )
+        annotated_frame = _draw_ai_detections(frame.copy(), cleaned)
+        annotated_image = encode_and_save_frame(
+            annotated_frame,
+            analyzed_frame_path,
+            quality=92,
+        )
+
+        return {
+            **analysis_result,
+            "annotated_image": base64.b64encode(annotated_image).decode("ascii"),
+            "cached_image_only": False,
         }
 
     except HTTPException:

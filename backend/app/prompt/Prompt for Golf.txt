@@ -33,6 +33,12 @@ Do not infer an ambiguous mark from nearby brands or another mark on the
 same person or object. If uncertain, set brand and both location fields to
 null, keep the tight bounding box, and add no label.
 
+# Size and Clarity Guardrail
+Ignore logos whose visible mark is approximately 15 × 15 pixels or smaller
+in the original frame, or is too blurred or low-detail to distinguish reliably.
+Return no detection or bounding box for these ignored marks. only boxes where
+brands and logos are clearly visible is to be returned.
+
 # Operating Guardrails
 For every region:
 - Set view_id to the current region.
@@ -41,6 +47,7 @@ For every region:
 - Box the complete logo; do not split it at a crop edge.
 - Keep separate boxes for separate physical placements.
 - Return no fields outside the supplied JSON schema.
+- only bounding boxes where brands is detected is interest
 
 # Output JSON
 Sample
