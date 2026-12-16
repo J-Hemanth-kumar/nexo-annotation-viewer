@@ -1010,7 +1010,7 @@ def analyze_ai_frame(session_id: str, sample_number: int):
         client = OpenAI(
             api_key=OPENAI_API_KEY,
             timeout=90.0,
-            max_retries=1
+            max_retries=3,
         )
 
         # 6. Structured response schema
