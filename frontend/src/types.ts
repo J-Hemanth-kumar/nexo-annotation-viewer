@@ -58,11 +58,17 @@ export type AIDetection = {
   bbox_1000: number[];
 };
 
+export type AIHoleNumber = {
+  hole_number: number;
+  bbox_1000: number[];
+};
+
 export type AIResult = {
   sample_number: number;
   timestamp_seconds: number;
   source_frame_index: number;
   brand_list: AIDetection[];
+  hole_number_list: AIHoleNumber[];
   model: string;
   annotated_image?: string;
   cached_image_only?: boolean;

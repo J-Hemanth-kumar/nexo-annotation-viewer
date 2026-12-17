@@ -29,6 +29,30 @@ export function AIDetectionPage({
 
   const currentResult =
     result?.sample_number === frame?.sample_number ? result : null;
+  const overlayDetections = currentResult
+    ? [
+        ...currentResult.brand_list.map((detection, index) => ({
+          key: `brand-${index}-${detection.brand ?? "unknown"}`,
+          bbox_1000: detection.bbox_1000,
+          labelLines: detection.brand?.trim()
+            ? [
+                detection.brand.trim(),
+                ...(detection.location_category
+                  ? [detection.location_category]
+                  : []),
+                ...(detection.location_sub_category
+                  ? [detection.location_sub_category]
+                  : []),
+              ]
+            : [],
+        })),
+        ...currentResult.hole_number_list.map((detection, index) => ({
+          key: `hole-${index}-${detection.hole_number}`,
+          bbox_1000: detection.bbox_1000,
+          labelLines: [`Hole number ${detection.hole_number}`],
+        })),
+      ]
+    : [];
 
   async function analyze() {
     if (!frame) return;
@@ -99,7 +123,7 @@ export function AIDetectionPage({
                   preserveAspectRatio="none"
                   aria-label="AI detected brand bounding boxes"
                 >
-                  {currentResult.brand_list.map((detection, index) => {
+                  {overlayDetections.map((detection) => {
                     const coordinates = detection.bbox_1000.map((value) =>
                       Number.isFinite(value)
                         ? Math.max(0, Math.min(1000, value))
@@ -109,29 +133,21 @@ export function AIDetectionPage({
                     const y1 = coordinates[1] ?? 0;
                     const x2 = Math.max(x1, coordinates[2] ?? x1);
                     const y2 = Math.max(y1, coordinates[3] ?? y1);
-                    const label = detection.brand?.trim() || null;
-                    const labelLines = label
-                      ? [
-                          label,
-                          ...(detection.location_category
-                            ? [detection.location_category]
-                            : []),
-                          ...(detection.location_sub_category
-                            ? [detection.location_sub_category]
-                            : []),
-                        ]
-                      : [];
+                    const labelLines = detection.labelLines;
+                    const hasLabel = labelLines.length > 0;
                     const longestLabelLine = Math.max(
                       0,
                       ...labelLines.map((line) => line.length),
                     );
-                    const labelWidth = label
+                    const labelWidth = hasLabel
                       ? Math.min(
                           480,
                           Math.max(110, longestLabelLine * 5.2 + 14),
                         )
                       : 0;
-                    const labelHeight = label ? labelLines.length * 11 + 8 : 0;
+                    const labelHeight = hasLabel
+                      ? labelLines.length * 11 + 8
+                      : 0;
                     const labelX = Math.max(
                       0,
                       Math.min(x1, 1000 - labelWidth),
@@ -142,9 +158,7 @@ export function AIDetectionPage({
                         : Math.min(1000 - labelHeight, y2 + 4);
 
                     return (
-                      <g
-                        key={`${index}-${detection.brand || `${x1}-${y1}-${x2}-${y2}`}`}
-                      >
+                      <g key={detection.key}>
                         <rect
                           x={x1}
                           y={y1}
@@ -155,7 +169,7 @@ export function AIDetectionPage({
                           strokeWidth="1.3"
                           vectorEffect="non-scaling-stroke"
                         />
-                        {label && (
+                        {hasLabel && (
                           <g>
                             <rect
                               x={labelX}
@@ -176,7 +190,7 @@ export function AIDetectionPage({
                             >
                               {labelLines.map((line, lineIndex) => (
                                 <tspan
-                                  key={`${index}-${lineIndex}`}
+                                  key={`${detection.key}-${lineIndex}`}
                                   x={labelX + 7}
                                   dy={lineIndex === 0 ? 0 : 11}
                                 >

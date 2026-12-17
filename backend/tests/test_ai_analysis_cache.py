@@ -61,6 +61,7 @@ class AIAnalysisCacheTests(unittest.TestCase):
 
         read_sample.assert_not_called()
         self.assertEqual(result["brand_list"], metadata["brand_list"])
+        self.assertEqual(result["hole_number_list"], [])
         self.assertEqual(
             result["annotated_image"],
             base64.b64encode(image_bytes).decode("ascii"),
@@ -80,6 +81,7 @@ class AIAnalysisCacheTests(unittest.TestCase):
 
         read_sample.assert_not_called()
         self.assertEqual(result["brand_list"], [])
+        self.assertEqual(result["hole_number_list"], [])
         self.assertTrue(result["cached_image_only"])
         self.assertEqual(
             result["annotated_image"],

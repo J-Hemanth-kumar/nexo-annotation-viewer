@@ -670,14 +670,74 @@ def _render_annotation_sides(
     return results
 
 
+def _map_view_detections(
+    detections: list[Any],
+    views_by_id: dict[str, dict[str, Any]],
+    frame_width: int,
+    frame_height: int,
+) -> list[dict[str, Any]]:
+    mapped_detections = []
+    for item in detections:
+        if not isinstance(item, dict):
+            continue
+        view = views_by_id.get(item.get("view_id"))
+        box = item.get("bbox_1000", [])
+        if view is None or not isinstance(box, list) or len(box) != 4:
+            continue
+        try:
+            local_box = [
+                max(0, min(1000, int(value)))
+                for value in box
+            ]
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if local_box[2] <= local_box[0] or local_box[3] <= local_box[1]:
+            continue
+
+        mapped_item = dict(item)
+        mapped_item["bbox_1000"] = map_view_box_to_frame(
+            local_box,
+            view["bounds"],
+            frame_width,
+            frame_height,
+        )
+        mapped_item["_source_views"] = [view["view_id"]]
+        mapped_detections.append(mapped_item)
+    return mapped_detections
+
+
 def _draw_ai_detections(
     frame: Any,
     detections: list[dict[str, Any]],
+    hole_numbers: list[dict[str, Any]] | None = None,
 ) -> Any:
     frame_height, frame_width = frame.shape[:2]
 
-    for detection in detections:
-        x1, y1, x2, y2 = detection["bbox_1000"]
+    labeled_detections = [
+        (
+            detection["bbox_1000"],
+            "-".join(
+                value.strip()
+                for value in (
+                    detection.get("brand"),
+                    detection.get("location_category"),
+                    detection.get("location_sub_category"),
+                )
+                if isinstance(value, str) and value.strip()
+            ),
+        )
+        for detection in detections
+    ]
+    labeled_detections.extend(
+        (
+            detection["bbox_1000"],
+            f"Hole number {detection['hole_number']}",
+        )
+        for detection in hole_numbers or []
+    )
+
+    for box, label in labeled_detections:
+        x1, y1, x2, y2 = box
         x1 = max(0, min(frame_width - 1, math.floor(x1 * frame_width / 1000)))
         y1 = max(0, min(frame_height - 1, math.floor(y1 * frame_height / 1000)))
         x2 = max(0, min(frame_width - 1, math.ceil(x2 * frame_width / 1000)))
@@ -685,15 +745,6 @@ def _draw_ai_detections(
         if x2 <= x1 or y2 <= y1:
             continue
 
-        label = "-".join(
-            value.strip()
-            for value in (
-                detection.get("brand"),
-                detection.get("location_category"),
-                detection.get("location_sub_category"),
-            )
-            if isinstance(value, str) and value.strip()
-        )
         cv2.rectangle(
             frame,
             (x1, y1),
@@ -851,6 +902,13 @@ def load_cached_ai_analysis(
                 500,
                 "The saved AI analysis for this frame is invalid.",
             )
+        if "hole_number_list" not in result:
+            result["hole_number_list"] = []
+        elif not isinstance(result["hole_number_list"], list):
+            raise HTTPException(
+                500,
+                "The saved AI analysis for this frame is invalid.",
+            )
         cached_result = result
         cached_result["cached_image_only"] = False
     else:
@@ -862,6 +920,7 @@ def load_cached_ai_analysis(
             ),
             "source_frame_index": source_index,
             "brand_list": [],
+            "hole_number_list": [],
             "model": "",
             "cached_image_only": True,
         }
@@ -1059,9 +1118,44 @@ def analyze_ai_frame(session_id: str, sample_number: int):
                             "bbox_1000"
                         ]
                     }
-                }
+                },
+                "hole_number_list": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "view_id": {
+                                "type": "string",
+                                "enum": [
+                                    view["view_id"] for view in analysis_views
+                                ],
+                            },
+                            "hole_number": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 18,
+                            },
+                            "bbox_1000": {
+                                "type": "array",
+                                "items": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 1000,
+                                },
+                                "minItems": 4,
+                                "maxItems": 4,
+                            },
+                        },
+                        "required": [
+                            "view_id",
+                            "hole_number",
+                            "bbox_1000",
+                        ],
+                    },
+                },
             },
-            "required": ["brand_list"]
+            "required": ["brand_list", "hole_number_list"],
         }
 
         # 7. Insert the two taxonomy sections and compact JSON example.
@@ -1080,7 +1174,9 @@ def analyze_ai_frame(session_id: str, sample_number: int):
                 '"bbox_1000":[100,100,200,200]},'
                 '{"view_id":"top_right","brand":null,'
                 '"location_category":null,"location_sub_category":null,'
-                '"bbox_1000":[300,300,350,350]}]}'
+                '"bbox_1000":[300,300,350,350]}],'
+                '"hole_number_list":[{"view_id":"top_left",'
+                '"hole_number":9,"bbox_1000":[50,20,80,80]}]}'
             ),
         )
 
@@ -1110,8 +1206,9 @@ def analyze_ai_frame(session_id: str, sample_number: int):
                             {
                                 "type": "text",
                                 "text": (
-                                    "Detect all eligible brands in these regions. "
-                                    "Use region-relative coordinates and preserve "
+                                    "Detect all eligible brands and any explicit "
+                                    "current-hole number in these regions. Use "
+                                    "region-relative coordinates and preserve "
                                     "unidentified-logo boxes."
                                 ),
                             },
@@ -1203,31 +1300,12 @@ def analyze_ai_frame(session_id: str, sample_number: int):
             view["view_id"]: view
             for view in analysis_views
         }
-        mapped_detections = []
-        for item in result.get("brand_list", []):
-            view = views_by_id.get(item.get("view_id"))
-            box = item.get("bbox_1000", [])
-            if view is None or not isinstance(box, list) or len(box) != 4:
-                continue
-            try:
-                local_box = [
-                    max(0, min(1000, int(value)))
-                    for value in box
-                ]
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if local_box[2] <= local_box[0] or local_box[3] <= local_box[1]:
-                continue
-
-            mapped_item = dict(item)
-            mapped_item["bbox_1000"] = map_view_box_to_frame(
-                local_box,
-                view["bounds"],
-                frame_width,
-                frame_height,
-            )
-            mapped_item["_source_views"] = [view["view_id"]]
-            mapped_detections.append(mapped_item)
+        mapped_detections = _map_view_detections(
+            result.get("brand_list", []),
+            views_by_id,
+            frame_width,
+            frame_height,
+        )
 
         model_detection_count = len(mapped_detections)
         mapped_detections = remove_overlapping_view_duplicates(
@@ -1240,10 +1318,40 @@ def analyze_ai_frame(session_id: str, sample_number: int):
             model_detection_count,
             len(mapped_detections),
         )
+        mapped_hole_numbers = []
+        for item in _map_view_detections(
+            result.get("hole_number_list", []),
+            views_by_id,
+            frame_width,
+            frame_height,
+        ):
+            hole_number = item.get("hole_number")
+            if (
+                isinstance(hole_number, bool)
+                or not isinstance(hole_number, int)
+                or not 1 <= hole_number <= 18
+            ):
+                continue
+            item["brand"] = f"Hole number {hole_number}"
+            item["location_category"] = None
+            item["location_sub_category"] = None
+            mapped_hole_numbers.append(item)
+
+        mapped_hole_numbers = remove_overlapping_view_duplicates(
+            mapped_hole_numbers,
+            views_by_id,
+        )
+        cleaned_hole_numbers = [
+            {
+                "hole_number": item["hole_number"],
+                "bbox_1000": item["bbox_1000"],
+            }
+            for item in mapped_hole_numbers
+        ]
         logger.info(
             "AI consolidated detections | sample=%s | count=%s | detections=%s",
             sample_number,
-            len(mapped_detections),
+            len(mapped_detections) + len(cleaned_hole_numbers),
             json.dumps(
                 [
                     {
@@ -1255,6 +1363,12 @@ def analyze_ai_frame(session_id: str, sample_number: int):
                         "bbox_1000": item["bbox_1000"],
                     }
                     for item in mapped_detections
+                ] + [
+                    {
+                        "hole_number": item["hole_number"],
+                        "bbox_1000": item["bbox_1000"],
+                    }
+                    for item in cleaned_hole_numbers
                 ],
                 ensure_ascii=False,
             ),
@@ -1387,13 +1501,18 @@ def analyze_ai_frame(session_id: str, sample_number: int):
             ),
             "source_frame_index": source_index,
             "brand_list": cleaned,
+            "hole_number_list": cleaned_hole_numbers,
             "model": OPENAI_VISION_MODEL,
         }
         save_json_file(
             analyzed_frame_path.with_suffix(".json"),
             analysis_result,
         )
-        annotated_frame = _draw_ai_detections(frame.copy(), cleaned)
+        annotated_frame = _draw_ai_detections(
+            frame.copy(),
+            cleaned,
+            cleaned_hole_numbers,
+        )
         annotated_image = encode_and_save_frame(
             annotated_frame,
             analyzed_frame_path,

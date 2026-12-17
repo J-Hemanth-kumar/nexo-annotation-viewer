@@ -617,7 +617,10 @@ export function ComparisonPage({
               panel === "ai"
                 ? currentAiResult?.cached_image_only
                   ? undefined
-                  : currentAiResult?.brand_list.length
+                  : currentAiResult
+                    ? currentAiResult.brand_list.length +
+                      currentAiResult.hole_number_list.length
+                    : undefined
                 : currentComparison?.[panel].box_count ??
                   (metadata.comparison_frames.includes(selectedSample)
                     ? undefined
@@ -630,15 +633,20 @@ export function ComparisonPage({
                   : "AI detected";
             const labels =
               panel === "ai"
-                ? identifiedBrands.map((detection) =>
-                    [
-                      detection.brand?.trim(),
-                      detection.location_category?.trim(),
-                      detection.location_sub_category?.trim(),
-                    ]
-                      .filter(Boolean)
-                      .join("-"),
-                  )
+                ? [
+                    ...identifiedBrands.map((detection) =>
+                      [
+                        detection.brand?.trim(),
+                        detection.location_category?.trim(),
+                        detection.location_sub_category?.trim(),
+                      ]
+                        .filter(Boolean)
+                        .join("-"),
+                    ),
+                    ...(currentAiResult?.hole_number_list ?? []).map(
+                      ({ hole_number }) => `Hole number ${hole_number}`,
+                    ),
+                  ]
                 : currentComparison?.[panel].labels ?? [];
             const emptyLabelsMessage =
               panel === "ai"
@@ -661,15 +669,15 @@ export function ComparisonPage({
                 <strong>
                   {count === undefined ? "—" : formatNumber(count)}
                 </strong>
-                <small>
-                  {panel === "ai"
-                    ? currentAiResult?.cached_image_only
+                {panel === "ai" && (
+                  <small>
+                    {currentAiResult?.cached_image_only
                       ? "Saved analyzed frame"
                       : currentAiResult
-                      ? "Detected logo boxes"
-                      : "Analyze to count logos"
-                    : "Annotation boxes"}
-                </small>
+                        ? "Detected boxes"
+                        : "Analyze to count logos"}
+                  </small>
+                )}
                 <div className="review-box-identifications">
                   <span>Identified brands and labels</span>
                   {labels.length ? (

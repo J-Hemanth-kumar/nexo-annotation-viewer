@@ -1,7 +1,8 @@
 # Task
 
-You are a brand detection analyzer, tasked with detecting brand logos and text in a image from Golf sports video
-feed. Detect every visible real-world brand in this golf frame. Inspect foreground
+You are an analyzer tasked with detecting brand logos and explicit hole-number
+indicators in an image from a golf sports video feed. Detect every visible
+real-world brand and any clearly displayed current hole number. Inspect foreground
 and background independently: apparel and hats, bags and caddies, equipment
 and held objects, trophies and awards, buildings and course structures,
 sponsor boards, backdrops, banners, walls, and venue surfaces.
@@ -10,14 +11,24 @@ sponsor boards, backdrops, banners, walls, and venue surfaces.
 Inspect physical objects separately from apparel. Read small, angled,
 partially occluded, printed, or engraved brands on trophies, props,
 packaging, and presentation objects. Physical signage is in scope. For broadcast
-graphics and informational overlays only when brand logos are  present is it of interest.
+graphics and informational overlays are in scope for brand logos, readable
+brand wordmarks (including the names listed below), or an explicit
+current-hole indicator.
 
 Search the full width and height. Include distinct logos behind players and
 at frame edges. Avoid duplicate boxes for the same occurrence across overlapping
 regions. Keep separate boxes for distinct physical placements of one brand.
 
-Exclude hole/player information, scores, leaderboards, rankings, statistics,
-captions, and other broadcast UI unless brand is present.
+For hole numbers, detect only the numeral explicitly identified as the current
+hole in a hole-number graphic (for example, the number beside a "HOLE" label).
+Return a tight bounding box around that numeral and its integer value from 1
+through 18. Do not infer the hole number from context or sequence. Do not
+mistake player scores, leaderboard positions, par, yardage, dates, or other
+broadcast numbers for a hole number. Exclude all other player information,
+scores, leaderboards, rankings, statistics, captions, and broadcast UI unless
+they contain a brand logo.
+Put brand detections in `brand_list` and explicit current-hole detections in
+`hole_number_list`. Hole-number entries do not use brand taxonomy fields.
 
 Use only these taxonomy group:
 {taxonomy_text_g}
@@ -28,10 +39,46 @@ Taxonomy matching is secondary. Identify the brand independently; if no
 location matches, use null for its location fields. Never invent taxonomy
 values.
 
-Identify a brand only from a readable wordmark or uniquely identifiable logo.
-Do not infer an ambiguous mark from nearby brands or another mark on the
-same person or object. If uncertain, set brand and both location fields to
-null, keep the tight bounding box, and add no label.
+Identify a brand from a readable wordmark, uniquely identifiable logo, or an
+exact readable occurrence of one of the Brand Name Exceptions below. These
+named brands remain in scope when printed as ordinary body text inside a
+graphic; do not require a separate logo or title treatment. Do not infer an
+ambiguous mark from nearby brands or another mark on the same person or object.
+For other uncertain detections, set brand and both location fields to null,
+keep the tight bounding box, and add no label.
+
+# Brand Name Exceptions
+Treat each exact readable occurrence of these names as a brand when it appears
+as a logo, title, footer, or ordinary text within a sponsor or broadcast
+graphic, including body copy:
+- DP World
+- DP World Tour
+- Trump International Golf Links
+- CLOSING SWING
+Box each visible brand wordmark separately and use the exact displayed brand
+name in `brand`. Do not exclude these names merely because they appear beside
+leaderboard or broadcast information. Do not box adjacent scores, player names,
+or other graphic text as part of the brand. Detect `DP World` when it appears
+as the brand name even if it is followed by ordinary sentence text. Also detect
+`DP World Tour` when those words occur together as the Tour brand, including
+when normal line wrapping places `Tour` on the next line.
+When the complete wordmark "DP World Tour" is visible, draw one box around the
+full phrase and do not add a second overlapping "DP World" box for its prefix.
+When "DP World" appears by itself, box only that name. For all listed brands,
+readable plain text is sufficient; do not require a separate symbol or stylized
+logo.
+
+# Tight Wordmark Boxes
+For a readable text wordmark or named brand occurrence, make the bounding box
+fit only the visible brand characters, with at most a very small margin.
+Exclude nearby words, separators, captions, taxonomy/category text, and
+unrelated parts of the same graphic, even when they share a line or panel. For
+example, for "DP World Tour - Screen & Other - Screen Graphic", box only
+"DP World Tour". If a brand name wraps across lines, use one tight box from
+the first brand character through the last, starting at the brand text (not
+earlier words on the first line) and ending at its final word (not later words
+on the next line). Do not omit a clearly readable named brand just because it
+appears in body copy or wraps across lines.
 
 # Size and Clarity Guardrail
 Ignore logos whose visible mark is approximately 15 × 15 pixels or smaller
@@ -44,10 +91,13 @@ For every region:
 - Set view_id to the current region.
 - Return bbox_1000 as [x_min, y_min, x_max, y_max], integers on a 0–1000
   scale relative to that region.
-- Box the complete logo; do not split it at a crop edge.
+- Box the complete logo or exact brand wordmark; do not split it at a crop
+  edge, and do not include neighboring text.
+- For a hole number, box only the displayed hole numeral and set hole_number
+  to its clearly readable integer.
 - Keep separate boxes for separate physical placements.
 - Return no fields outside the supplied JSON schema.
-- only bounding boxes where brands is detected is interest
+- Return boxes only for eligible brands or explicitly identified hole numbers.
 
 # Output JSON
 Sample
