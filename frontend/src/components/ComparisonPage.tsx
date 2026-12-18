@@ -13,7 +13,12 @@ import {
 } from "lucide-react";
 import { API_URL } from "../config";
 import { formatNumber, formatTimestamp } from "../format";
-import type { AIResult, Metadata, ReviewFrame } from "../types";
+import type {
+  AIResult,
+  Metadata,
+  OpenAIVisionModel,
+  ReviewFrame,
+} from "../types";
 import { AIDetectionPage } from "./AIDetectionPage";
 import { FramePreview } from "./FramePreview";
 
@@ -74,6 +79,9 @@ export function ComparisonPage({
   const [includeFiltered, setIncludeFiltered] = useState(false);
   const [comparison, setComparison] = useState<ReviewFrame | null>(null);
   const [aiResult, setAiResult] = useState<AIResult | null>(null);
+  const [analysisVersion, setAnalysisVersion] = useState<1 | 2>(1);
+  const [visionModel, setVisionModel] =
+    useState<OpenAIVisionModel>("gpt-6.2-sol");
   const [frameInput, setFrameInput] = useState("1");
   const [selectedSample, setSelectedSample] = useState(1);
   const [busy, setBusy] = useState(false);
@@ -94,7 +102,11 @@ export function ComparisonPage({
   const currentComparison =
     comparison?.sample_number === selectedSample ? comparison : null;
   const currentAiResult =
-    aiResult?.sample_number === selectedSample ? aiResult : null;
+    aiResult?.sample_number === selectedSample &&
+    aiResult.analysis_version === analysisVersion &&
+    aiResult.model === visionModel
+      ? aiResult
+      : null;
   const identifiedBrands =
     currentAiResult?.brand_list.filter((detection) => detection.brand?.trim()) ??
     [];
@@ -507,6 +519,10 @@ export function ComparisonPage({
                     session={metadata}
                     frame={currentComparison}
                     loading={busy}
+                    analysisVersion={analysisVersion}
+                    onAnalysisVersionChange={setAnalysisVersion}
+                    visionModel={visionModel}
+                    onVisionModelChange={setVisionModel}
                     onResultChange={updateAIResult}
                   />
                 );

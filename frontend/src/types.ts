@@ -63,8 +63,14 @@ export type AIHoleNumber = {
   bbox_1000: number[];
 };
 
+export type OpenAIVisionModel =
+  | "gpt-6.2-sol"
+  | "gpt-6.1-terra"
+  | "gpt-6-luna";
+
 export type AIResult = {
   sample_number: number;
+  analysis_version: 1 | 2;
   timestamp_seconds: number;
   source_frame_index: number;
   brand_list: AIDetection[];

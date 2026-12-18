@@ -1737,6 +1737,30 @@ body { zoom: 1; }
   flex: 0 0 auto;
 }
 
+.ai-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-version-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #91a3bb;
+  font: 600 8px 'DM Sans';
+}
+
+.ai-version-control select {
+  min-width: 76px;
+  padding: 5px 6px;
+  border: 1px solid #34465f;
+  border-radius: 6px;
+  background: #101b2b;
+  color: #d9eaff;
+  font: 600 9px 'DM Sans';
+}
+
 .ai-analyze-button {
   display: inline-flex;
   align-items: center;

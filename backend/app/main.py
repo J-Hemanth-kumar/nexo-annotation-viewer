@@ -35,13 +35,23 @@ from .annotation_service import (
 
 logger = logging.getLogger("uvicorn.error")
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+V2_PROMPT_PATH = (
+    BACKEND_DIR / "app" / "prompt" / "Prompt for Golf V2.txt"
+)
+V2_BRAND_LIST_START = "<!-- TARGET_BRANDS_START -->"
+V2_BRAND_LIST_END = "<!-- TARGET_BRANDS_END -->"
 
 load_dotenv(BACKEND_DIR / ".env")
 
 ROOT = Path(__file__).resolve().parents[2]
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
-OPENAI_VISION_MODEL = os.getenv("OPENAI_VISION_MODEL", "gpt-5.6").strip()
+OPENAI_VISION_MODELS = {
+    "gpt-6.2-sol": "6.2 sol",
+    "gpt-6.1-terra": "6.1 terra",
+    "gpt-6-luna": "6 luna",
+}
+DEFAULT_OPENAI_VISION_MODEL = "gpt-6.2-sol"
 OPENAI_REASONING_EFFORT = os.getenv(
     "OPENAI_REASONING_EFFORT",
     "high",
@@ -877,8 +887,10 @@ def load_cached_ai_analysis(
     session: dict[str, Any],
     sample_number: int,
     source_index: int,
+    version: int = 1,
+    model: str = DEFAULT_OPENAI_VISION_MODEL,
 ) -> dict[str, Any] | None:
-    analyzed_dir = session["folder"] / "frames" / "analyzed"
+    analyzed_dir = ai_analysis_directory(session, version, model)
     image_path = analyzed_dir / f"sample_{sample_number}.jpg"
     metadata_path = analyzed_dir / f"sample_{sample_number}.json"
     if not image_path.is_file() and not metadata_path.is_file():
@@ -896,7 +908,7 @@ def load_cached_ai_analysis(
             not isinstance(result, dict)
             or result.get("sample_number") != sample_number
             or not isinstance(result.get("brand_list"), list)
-            or not isinstance(result.get("model"), str)
+            or result.get("model") != model
         ):
             raise HTTPException(
                 500,
@@ -909,6 +921,12 @@ def load_cached_ai_analysis(
                 500,
                 "The saved AI analysis for this frame is invalid.",
             )
+        if result.get("analysis_version", 1) != version:
+            raise HTTPException(
+                500,
+                "The saved AI analysis version does not match its cache folder.",
+            )
+        result["analysis_version"] = version
         cached_result = result
         cached_result["cached_image_only"] = False
     else:
@@ -922,6 +940,8 @@ def load_cached_ai_analysis(
             "brand_list": [],
             "hole_number_list": [],
             "model": "",
+            "analysis_version": version,
+            "model": model,
             "cached_image_only": True,
         }
 
@@ -937,6 +957,70 @@ def load_cached_ai_analysis(
             ) from exc
 
     return cached_result
+
+
+def ai_analysis_directory(
+    session: dict[str, Any],
+    version: int,
+    model: str = DEFAULT_OPENAI_VISION_MODEL,
+) -> Path:
+    if version not in (1, 2):
+        raise ValueError(f"Unsupported AI analysis version: {version}")
+    if model not in OPENAI_VISION_MODELS:
+        raise ValueError(f"Unsupported OpenAI vision model: {model}")
+
+    version_folder = "analyzed" if version == 1 else "analyzed_v2"
+    model_folder = model.replace(".", "_").replace("-", "_")
+    folder_name = f"{version_folder}_{model_folder}"
+    return session["folder"] / "frames" / folder_name
+
+
+def load_v2_prompt() -> tuple[str, list[str]]:
+    try:
+        prompt = V2_PROMPT_PATH.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise HTTPException(
+            500,
+            "Could not read the Version 2 AI prompt configuration.",
+        ) from exc
+
+    start_index = prompt.find(V2_BRAND_LIST_START)
+    end_index = prompt.find(V2_BRAND_LIST_END)
+    if start_index < 0 or end_index <= start_index:
+        raise HTTPException(
+            500,
+            "The Version 2 prompt is missing its target-brand list markers.",
+        )
+
+    list_start = start_index + len(V2_BRAND_LIST_START)
+    brand_section = prompt[list_start:end_index]
+    brand_names = []
+    for line in brand_section.splitlines():
+        name = line.strip()
+        if not name or name.startswith("#") or name.startswith("<!--"):
+            continue
+        if name.startswith("- "):
+            name = name[2:].strip()
+        if name:
+            brand_names.append(name)
+
+    if not brand_names:
+        raise HTTPException(
+            400,
+            (
+                "Add at least one target brand between TARGET_BRANDS_START "
+                "and TARGET_BRANDS_END in backend/app/prompt/Prompt for Golf V2.txt."
+            ),
+        )
+
+    configured_prompt = (
+        prompt[:list_start]
+        + "\n"
+        + "\n".join(f"- {name}" for name in brand_names)
+        + "\n"
+        + prompt[end_index:]
+    )
+    return configured_prompt, brand_names
 
 
 @app.get("/api/sessions/{session_id}/review/{sample_number}")
@@ -995,7 +1079,17 @@ def get_ai_frame(session_id: str, sample_number: int):
 
 
 @app.post("/api/sessions/{session_id}/analyze/{sample_number}")
-def analyze_ai_frame(session_id: str, sample_number: int):
+def analyze_ai_frame(
+    session_id: str,
+    sample_number: int,
+    version: int = 1,
+    model: str = DEFAULT_OPENAI_VISION_MODEL,
+):
+    if version not in (1, 2):
+        raise HTTPException(422, "Analysis version must be 1 or 2.")
+    if model not in OPENAI_VISION_MODELS:
+        raise HTTPException(422, "Unsupported OpenAI vision model.")
+
     session = SESSIONS.get(session_id)
     if not session:
         raise HTTPException(
@@ -1008,9 +1102,16 @@ def analyze_ai_frame(session_id: str, sample_number: int):
         session,
         sample_number,
         source_index,
+        version,
+        model,
     )
     if cached_result is not None:
         return cached_result
+
+    focused_prompt = None
+    target_brand_names: list[str] = []
+    if version == 2:
+        focused_prompt, target_brand_names = load_v2_prompt()
 
     if not OPENAI_API_KEY:
         raise HTTPException(
@@ -1053,7 +1154,7 @@ def analyze_ai_frame(session_id: str, sample_number: int):
         # 4. Load the detection prompt and authoritative Markdown taxonomy
         taxonomy = load_golf_prompt_and_taxonomy()
 
-        golf_prompt = taxonomy["prompt"]
+        golf_prompt = focused_prompt if version == 2 else taxonomy["prompt"]
 
         allowed_categories = taxonomy["categories"]
 
@@ -1072,6 +1173,12 @@ def analyze_ai_frame(session_id: str, sample_number: int):
             max_retries=3,
         )
 
+        brand_schema: dict[str, Any] = {
+            "type": ["string", "null"]
+        }
+        if version == 2:
+            brand_schema["enum"] = [*target_brand_names, None]
+
         # 6. Structured response schema
         schema = {
             "type": "object",
@@ -1089,9 +1196,7 @@ def analyze_ai_frame(session_id: str, sample_number: int):
                                     view["view_id"] for view in analysis_views
                                 ],
                             },
-                            "brand": {
-                                "type": ["string", "null"]
-                            },
+                            "brand": brand_schema,
                             "location_category": {
                                 "type": ["string", "null"],
                                 "enum": [*allowed_categories, None]
@@ -1158,14 +1263,16 @@ def analyze_ai_frame(session_id: str, sample_number: int):
             "required": ["brand_list", "hole_number_list"],
         }
 
-        # 7. Insert the two taxonomy sections and compact JSON example.
+        # 7. Insert taxonomy sections for Version 1 and the response example.
+        if version == 1:
+            golf_prompt = golf_prompt.replace(
+                "{taxonomy_text_g}",
+                taxonomy["taxonomy_text_g"],
+            ).replace(
+                "{taxonomy_text_c}",
+                taxonomy["taxonomy_text_c"],
+            )
         golf_prompt = golf_prompt.replace(
-            "{taxonomy_text_g}",
-            taxonomy["taxonomy_text_g"],
-        ).replace(
-            "{taxonomy_text_c}",
-            taxonomy["taxonomy_text_c"],
-        ).replace(
             "{json_schema}",
             (
                 '{"brand_list":[{"view_id":"top_left","brand":"Example Brand",'
@@ -1185,7 +1292,7 @@ def analyze_ai_frame(session_id: str, sample_number: int):
         openai_started = time.perf_counter()
         try:
             response = client.chat.completions.create(
-                model=OPENAI_VISION_MODEL,
+                model=model,
                 reasoning_effort=OPENAI_REASONING_EFFORT,
                 response_format={
                     "type": "json_schema",
@@ -1244,7 +1351,8 @@ def analyze_ai_frame(session_id: str, sample_number: int):
                 "timestamp_utc": openai_started_at.isoformat(),
                 "session_id": session_id,
                 "sample_number": sample_number,
-                "model": OPENAI_VISION_MODEL,
+                "analysis_version": version,
+                "model": model,
                 "reasoning_effort": OPENAI_REASONING_EFFORT,
                 "status": "error",
                 "response_time_ms": round(
@@ -1266,7 +1374,8 @@ def analyze_ai_frame(session_id: str, sample_number: int):
             "timestamp_utc": openai_started_at.isoformat(),
             "session_id": session_id,
             "sample_number": sample_number,
-            "model": OPENAI_VISION_MODEL,
+            "analysis_version": version,
+            "model": model,
             "reasoning_effort": OPENAI_REASONING_EFFORT,
             "status": "success",
             "response_time_ms": round(
@@ -1488,13 +1597,12 @@ def analyze_ai_frame(session_id: str, sample_number: int):
 
         # 11. Save the extracted frame with the validated AI boxes and labels.
         analyzed_frame_path = (
-            session["folder"]
-            / "frames"
-            / "analyzed"
+            ai_analysis_directory(session, version, model)
             / f"sample_{sample_number}.jpg"
         )
         analysis_result = {
             "sample_number": sample_number,
+            "analysis_version": version,
             "timestamp_seconds": round(
                 (sample_number - 1) * session["interval"],
                 3
@@ -1502,7 +1610,7 @@ def analyze_ai_frame(session_id: str, sample_number: int):
             "source_frame_index": source_index,
             "brand_list": cleaned,
             "hole_number_list": cleaned_hole_numbers,
-            "model": OPENAI_VISION_MODEL,
+            "model": model,
         }
         save_json_file(
             analyzed_frame_path.with_suffix(".json"),
@@ -1532,10 +1640,11 @@ def analyze_ai_frame(session_id: str, sample_number: int):
 
         status = getattr(exc, "status_code", None)
         logger.exception(
-            "OpenAI frame analysis failed for session=%s sample=%s "
+            "OpenAI frame analysis failed for session=%s sample=%s version=%s "
             "(status=%s, error=%s)",
             session_id,
             sample_number,
+            version,
             status,
             type(exc).__name__,
         )
@@ -1559,7 +1668,7 @@ def analyze_ai_frame(session_id: str, sample_number: int):
             raise HTTPException(
                 status_code=404,
                 detail=(
-                    f"OpenAI model '{OPENAI_VISION_MODEL}' was not found or "
+                    f"OpenAI model '{model}' was not found or "
                     "is unavailable to this API key."
                 )
             ) from exc

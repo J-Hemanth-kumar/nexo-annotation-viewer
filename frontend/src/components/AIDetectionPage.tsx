@@ -1,13 +1,22 @@
 import { useEffect, useState } from "react";
 import { Film, Sparkles } from "lucide-react";
 import { API_URL } from "../config";
-import type { AIResult, Metadata, ReviewFrame } from "../types";
+import type {
+  AIResult,
+  Metadata,
+  OpenAIVisionModel,
+  ReviewFrame,
+} from "../types";
 import { FramePreview } from "./FramePreview";
 
 type AIDetectionPageProps = {
   session: Metadata;
   frame: ReviewFrame | null;
   loading: boolean;
+  analysisVersion: 1 | 2;
+  onAnalysisVersionChange: (version: 1 | 2) => void;
+  visionModel: OpenAIVisionModel;
+  onVisionModelChange: (model: OpenAIVisionModel) => void;
   onResultChange: (result: AIResult | null) => void;
 };
 
@@ -15,6 +24,10 @@ export function AIDetectionPage({
   session,
   frame,
   loading,
+  analysisVersion,
+  onAnalysisVersionChange,
+  visionModel,
+  onVisionModelChange,
   onResultChange,
 }: AIDetectionPageProps) {
   const [result, setResult] = useState<AIResult | null>(null);
@@ -25,10 +38,15 @@ export function AIDetectionPage({
     setError("");
     setResult(null);
     onResultChange(null);
-  }, [frame?.sample_number, onResultChange]);
+  }, [frame?.sample_number, analysisVersion, visionModel, onResultChange]);
 
   const currentResult =
-    result?.sample_number === frame?.sample_number ? result : null;
+    result !== null &&
+    result.sample_number === frame?.sample_number &&
+    result.analysis_version === analysisVersion &&
+    result.model === visionModel
+      ? result
+      : null;
   const overlayDetections = currentResult
     ? [
         ...currentResult.brand_list.map((detection, index) => ({
@@ -63,7 +81,7 @@ export function AIDetectionPage({
     onResultChange(null);
     try {
       const response = await fetch(
-        `${API_URL}/api/sessions/${session.session_id}/analyze/${frame.sample_number}`,
+        `${API_URL}/api/sessions/${session.session_id}/analyze/${frame.sample_number}?version=${analysisVersion}&model=${encodeURIComponent(visionModel)}`,
         { method: "POST" },
       );
       const data = await response.json();
@@ -88,15 +106,53 @@ export function AIDetectionPage({
           <span className="status-dot blue" />
           <h3>AI detected</h3>
         </div>
-        <button
-          type="button"
-          className="ai-analyze-button"
-          disabled={busy || loading || !frame}
-          onClick={() => void analyze()}
-        >
-          <Sparkles size={14} />
-          {busy ? "Working…" : "Analyze"}
-        </button>
+        <div className="ai-panel-actions">
+          <label className="ai-version-control">
+            <span>VERSION</span>
+            <select
+              aria-label="AI analysis version"
+              value={analysisVersion}
+              disabled={busy}
+              onChange={(event) =>
+                onAnalysisVersionChange(event.target.value === "2" ? 2 : 1)
+              }
+            >
+              <option value={1}>Version 1</option>
+              <option value={2}>Version 2</option>
+            </select>
+          </label>
+          <label className="ai-version-control">
+            <span>MODEL</span>
+            <select
+              aria-label="OpenAI vision model"
+              value={visionModel}
+              disabled={busy}
+              onChange={(event) => {
+                const selectedModel = event.target.value;
+                if (
+                  selectedModel === "gpt-6.2-sol" ||
+                  selectedModel === "gpt-6.1-terra" ||
+                  selectedModel === "gpt-6-luna"
+                ) {
+                  onVisionModelChange(selectedModel);
+                }
+              }}
+            >
+              <option value="gpt-6.2-sol">6.2 sol</option>
+              <option value="gpt-6.1-terra">6.1 terra</option>
+              <option value="gpt-6-luna">6 luna</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            className="ai-analyze-button"
+            disabled={busy || loading || !frame}
+            onClick={() => void analyze()}
+          >
+            <Sparkles size={14} />
+            {busy ? "Working…" : "Analyze"}
+          </button>
+        </div>
       </div>
       <div
         className="ai-image-stage"
