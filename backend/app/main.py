@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -9,6 +10,8 @@ import shutil
 import tempfile
 import time
 import uuid
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from difflib import get_close_matches
@@ -20,6 +23,7 @@ import cv2
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
 from .analysis_views import (
     build_analysis_views,
@@ -51,6 +55,7 @@ OPENAI_VISION_MODELS = {
     "gpt-6.1-terra": "6.1 terra",
     "gpt-6-luna": "6 luna",
 }
+OPENAI_REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_OPENAI_VISION_MODEL = "gpt-6.2-sol"
 OPENAI_REASONING_EFFORT = os.getenv(
     "OPENAI_REASONING_EFFORT",
@@ -105,6 +110,23 @@ OPENAI_USAGE_LOG_PATH.touch(exist_ok=True)
 SESSIONS: dict[str, dict[str, Any]] = {}
 VIDEO_LOCKS: dict[str, Lock] = {}
 
+# Bulk analysis: an asyncio job runner schedules frames onto a shared thread
+# pool, so up to BULK_ANALYSIS_CONCURRENCY OpenAI requests run in parallel
+# across all bulk jobs. Job state is only mutated on the event loop thread.
+BULK_ANALYSIS_CONCURRENCY = max(
+    1,
+    min(32, int(os.getenv("BULK_ANALYSIS_CONCURRENCY", "8"))),
+)
+BULK_ANALYSIS_MAX_FRAMES = 500
+BULK_RETRY_STATUS_CODES = {429, 502, 503}
+BULK_RETRY_DELAYS_SECONDS = (5, 15)
+BULK_JOB_RETENTION = 20
+BULK_EXECUTOR = ThreadPoolExecutor(
+    max_workers=BULK_ANALYSIS_CONCURRENCY,
+    thread_name_prefix="bulk-analysis",
+)
+BULK_JOBS: dict[str, dict[str, Any]] = {}
+
 
 def append_openai_usage(record: dict[str, Any]) -> None:
     try:
@@ -132,6 +154,10 @@ async def lifespan(app: FastAPI):
     bootstrap_default_session()
 
     yield
+
+    for job in BULK_JOBS.values():
+        job["cancel_requested"] = True
+    BULK_EXECUTOR.shutdown(wait=False, cancel_futures=True)
 
 app = FastAPI(
     title="Nexo Annotation Comparison API",
@@ -237,6 +263,7 @@ def get_comparison_frames(session: dict[str, Any]) -> list[int]:
 def build_metadata(session: dict[str, Any]) -> dict[str, Any]:
     return {
         "session_id": session["id"],
+        "default_reasoning_effort": OPENAI_REASONING_EFFORT,
         "video": session["video_name"],
         "fps": round(session["fps"], 4),
         "duration_seconds": round(session["duration"], 3),
@@ -883,78 +910,75 @@ def validate_sample_number(
     return source_index
 
 
+def read_matching_saved_analysis(
+    session: dict[str, Any],
+    sample_number: int,
+    version: int,
+    model: str,
+    reasoning_effort: str,
+) -> dict[str, Any] | None:
+    """Return the saved analysis only if it was produced with exactly this
+    version, model and reasoning effort.
+
+    The saved JSON must record all three settings. A result saved with other
+    settings, without a recorded setting (older files), without JSON metadata
+    (image-only files) or that cannot be read counts as not saved, so the
+    frame is analyzed again and the new result overwrites it.
+    """
+    metadata_path = (
+        ai_analysis_directory(session, version, model, reasoning_effort)
+        / f"sample_{sample_number}.json"
+    )
+    if not metadata_path.is_file():
+        return None
+    try:
+        result = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if (
+        not isinstance(result, dict)
+        or result.get("sample_number") != sample_number
+        or result.get("analysis_version") != version
+        or result.get("model") != model
+        or result.get("reasoning_effort") != reasoning_effort
+        or not isinstance(result.get("brand_list"), list)
+        or not isinstance(result.get("hole_number_list", []), list)
+    ):
+        return None
+    result.setdefault("hole_number_list", [])
+    return result
+
+
 def load_cached_ai_analysis(
     session: dict[str, Any],
     sample_number: int,
     source_index: int,
     version: int = 1,
     model: str = DEFAULT_OPENAI_VISION_MODEL,
+    reasoning_effort: str = OPENAI_REASONING_EFFORT,
 ) -> dict[str, Any] | None:
-    analyzed_dir = ai_analysis_directory(session, version, model)
-    image_path = analyzed_dir / f"sample_{sample_number}.jpg"
-    metadata_path = analyzed_dir / f"sample_{sample_number}.json"
-    if not image_path.is_file() and not metadata_path.is_file():
+    cached_result = read_matching_saved_analysis(
+        session,
+        sample_number,
+        version,
+        model,
+        reasoning_effort,
+    )
+    if cached_result is None:
         return None
+    cached_result["cached_image_only"] = False
 
-    if metadata_path.is_file():
-        try:
-            result = json.loads(metadata_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise HTTPException(
-                500,
-                "Could not read the saved AI analysis for this frame.",
-            ) from exc
-        if (
-            not isinstance(result, dict)
-            or result.get("sample_number") != sample_number
-            or not isinstance(result.get("brand_list"), list)
-            or result.get("model") != model
-        ):
-            raise HTTPException(
-                500,
-                "The saved AI analysis for this frame is invalid.",
-            )
-        if "hole_number_list" not in result:
-            result["hole_number_list"] = []
-        elif not isinstance(result["hole_number_list"], list):
-            raise HTTPException(
-                500,
-                "The saved AI analysis for this frame is invalid.",
-            )
-        if result.get("analysis_version", 1) != version:
-            raise HTTPException(
-                500,
-                "The saved AI analysis version does not match its cache folder.",
-            )
-        result["analysis_version"] = version
-        cached_result = result
-        cached_result["cached_image_only"] = False
-    else:
-        cached_result = {
-            "sample_number": sample_number,
-            "timestamp_seconds": round(
-                (sample_number - 1) * session["interval"],
-                3,
-            ),
-            "source_frame_index": source_index,
-            "brand_list": [],
-            "hole_number_list": [],
-            "model": "",
-            "analysis_version": version,
-            "model": model,
-            "cached_image_only": True,
-        }
-
+    image_path = (
+        ai_analysis_directory(session, version, model, reasoning_effort)
+        / f"sample_{sample_number}.jpg"
+    )
     if image_path.is_file():
         try:
             cached_result["annotated_image"] = base64.b64encode(
                 image_path.read_bytes()
             ).decode("ascii")
-        except OSError as exc:
-            raise HTTPException(
-                500,
-                "Could not read the saved AI frame image.",
-            ) from exc
+        except OSError:
+            pass  # The frontend draws the saved boxes over the frame instead.
 
     return cached_result
 
@@ -963,15 +987,22 @@ def ai_analysis_directory(
     session: dict[str, Any],
     version: int,
     model: str = DEFAULT_OPENAI_VISION_MODEL,
+    reasoning_effort: str = OPENAI_REASONING_EFFORT,
 ) -> Path:
     if version not in (1, 2):
         raise ValueError(f"Unsupported AI analysis version: {version}")
     if model not in OPENAI_VISION_MODELS:
         raise ValueError(f"Unsupported OpenAI vision model: {model}")
+    if reasoning_effort not in OPENAI_REASONING_EFFORTS:
+        raise ValueError(
+            f"Unsupported OpenAI reasoning effort: {reasoning_effort}"
+        )
 
     version_folder = "analyzed" if version == 1 else "analyzed_v2"
     model_folder = model.replace(".", "_").replace("-", "_")
     folder_name = f"{version_folder}_{model_folder}"
+    if reasoning_effort != OPENAI_REASONING_EFFORT:
+        folder_name = f"{folder_name}_{reasoning_effort}"
     return session["folder"] / "frames" / folder_name
 
 
@@ -1084,11 +1115,14 @@ def analyze_ai_frame(
     sample_number: int,
     version: int = 1,
     model: str = DEFAULT_OPENAI_VISION_MODEL,
+    reasoning_effort: str = OPENAI_REASONING_EFFORT,
 ):
     if version not in (1, 2):
         raise HTTPException(422, "Analysis version must be 1 or 2.")
     if model not in OPENAI_VISION_MODELS:
         raise HTTPException(422, "Unsupported OpenAI vision model.")
+    if reasoning_effort not in OPENAI_REASONING_EFFORTS:
+        raise HTTPException(422, "Unsupported OpenAI reasoning effort.")
 
     session = SESSIONS.get(session_id)
     if not session:
@@ -1104,6 +1138,7 @@ def analyze_ai_frame(
         source_index,
         version,
         model,
+        reasoning_effort,
     )
     if cached_result is not None:
         return cached_result
@@ -1263,15 +1298,14 @@ def analyze_ai_frame(
             "required": ["brand_list", "hole_number_list"],
         }
 
-        # 7. Insert taxonomy sections for Version 1 and the response example.
-        if version == 1:
-            golf_prompt = golf_prompt.replace(
-                "{taxonomy_text_g}",
-                taxonomy["taxonomy_text_g"],
-            ).replace(
-                "{taxonomy_text_c}",
-                taxonomy["taxonomy_text_c"],
-            )
+        # 7. Insert taxonomy sections (both versions) and the response example.
+        golf_prompt = golf_prompt.replace(
+            "{taxonomy_text_g}",
+            taxonomy["taxonomy_text_g"],
+        ).replace(
+            "{taxonomy_text_c}",
+            taxonomy["taxonomy_text_c"],
+        )
         golf_prompt = golf_prompt.replace(
             "{json_schema}",
             (
@@ -1293,7 +1327,7 @@ def analyze_ai_frame(
         try:
             response = client.chat.completions.create(
                 model=model,
-                reasoning_effort=OPENAI_REASONING_EFFORT,
+                reasoning_effort=reasoning_effort,
                 response_format={
                     "type": "json_schema",
                     "json_schema": {
@@ -1353,7 +1387,7 @@ def analyze_ai_frame(
                 "sample_number": sample_number,
                 "analysis_version": version,
                 "model": model,
-                "reasoning_effort": OPENAI_REASONING_EFFORT,
+                "reasoning_effort": reasoning_effort,
                 "status": "error",
                 "response_time_ms": round(
                     (time.perf_counter() - openai_started) * 1000,
@@ -1376,7 +1410,7 @@ def analyze_ai_frame(
             "sample_number": sample_number,
             "analysis_version": version,
             "model": model,
-            "reasoning_effort": OPENAI_REASONING_EFFORT,
+            "reasoning_effort": reasoning_effort,
             "status": "success",
             "response_time_ms": round(
                 (time.perf_counter() - openai_started) * 1000,
@@ -1597,12 +1631,13 @@ def analyze_ai_frame(
 
         # 11. Save the extracted frame with the validated AI boxes and labels.
         analyzed_frame_path = (
-            ai_analysis_directory(session, version, model)
+            ai_analysis_directory(session, version, model, reasoning_effort)
             / f"sample_{sample_number}.jpg"
         )
         analysis_result = {
             "sample_number": sample_number,
             "analysis_version": version,
+            "reasoning_effort": reasoning_effort,
             "timestamp_seconds": round(
                 (sample_number - 1) * session["interval"],
                 3
@@ -1710,6 +1745,281 @@ def analyze_ai_frame(
                 "access, model availability and API usage limits."
             )
         ) from exc
+
+
+class BulkAnalysisRequest(BaseModel):
+    sample_numbers: list[int] = Field(min_length=1)
+    version: int = 1
+    model: str = DEFAULT_OPENAI_VISION_MODEL
+    reasoning_effort: str = OPENAI_REASONING_EFFORT
+
+
+def _bulk_analyze_one(
+    session_id: str,
+    sample_number: int,
+    version: int,
+    model: str,
+    reasoning_effort: str,
+) -> dict[str, Any]:
+    """Analyze one frame on a worker thread; reuse a saved result if present."""
+    session = SESSIONS.get(session_id)
+    if not session:
+        raise HTTPException(404, "Video session not found. Upload the video again.")
+
+    saved = read_matching_saved_analysis(
+        session,
+        sample_number,
+        version,
+        model,
+        reasoning_effort,
+    )
+    if saved is not None:
+        return {
+            "cached": True,
+            "brand_count": len(saved["brand_list"]),
+            "hole_count": len(saved["hole_number_list"]),
+        }
+
+    result = analyze_ai_frame(
+        session_id,
+        sample_number,
+        version,
+        model,
+        reasoning_effort,
+    )
+    return {
+        "cached": False,
+        "brand_count": len(result.get("brand_list") or []),
+        "hole_count": len(result.get("hole_number_list") or []),
+    }
+
+
+async def _run_bulk_job(job: dict[str, Any]) -> None:
+    loop = asyncio.get_running_loop()
+    semaphore = asyncio.Semaphore(BULK_ANALYSIS_CONCURRENCY)
+
+    async def process(item: dict[str, Any]) -> None:
+        async with semaphore:
+            if job["cancel_requested"]:
+                item["status"] = "cancelled"
+                return
+            item["status"] = "running"
+            started = time.perf_counter()
+            for attempt in range(len(BULK_RETRY_DELAYS_SECONDS) + 1):
+                try:
+                    outcome = await loop.run_in_executor(
+                        BULK_EXECUTOR,
+                        _bulk_analyze_one,
+                        job["session_id"],
+                        item["sample_number"],
+                        job["version"],
+                        job["model"],
+                        job["reasoning_effort"],
+                    )
+                except HTTPException as exc:
+                    retryable = (
+                        exc.status_code in BULK_RETRY_STATUS_CODES
+                        and attempt < len(BULK_RETRY_DELAYS_SECONDS)
+                        and not job["cancel_requested"]
+                    )
+                    if retryable:
+                        item["retries"] = attempt + 1
+                        await asyncio.sleep(BULK_RETRY_DELAYS_SECONDS[attempt])
+                        continue
+                    item["status"] = "failed"
+                    item["error"] = str(exc.detail)
+                    break
+                except Exception:
+                    logger.exception(
+                        "Bulk analysis failed | job=%s | sample=%s",
+                        job["job_id"],
+                        item["sample_number"],
+                    )
+                    item["status"] = "failed"
+                    item["error"] = "Unexpected error while analyzing this frame."
+                    break
+                else:
+                    item["status"] = "cached" if outcome["cached"] else "done"
+                    item["brand_count"] = outcome["brand_count"]
+                    item["hole_count"] = outcome["hole_count"]
+                    item["error"] = None
+                    break
+            item["seconds"] = round(time.perf_counter() - started, 2)
+
+    try:
+        await asyncio.gather(*(process(item) for item in job["items"]))
+    finally:
+        job["status"] = "cancelled" if job["cancel_requested"] else "completed"
+        job["finished_at"] = time.time()
+        logger.info(
+            "Bulk analysis finished | job=%s | status=%s | frames=%s | %.1fs",
+            job["job_id"],
+            job["status"],
+            len(job["items"]),
+            job["finished_at"] - job["started_at"],
+        )
+
+
+def _bulk_job_snapshot(
+    job: dict[str, Any],
+    include_items: bool = True,
+) -> dict[str, Any]:
+    counts = Counter(item["status"] for item in job["items"])
+    end_time = job["finished_at"] or time.time()
+    snapshot = {
+        "job_id": job["job_id"],
+        "session_id": job["session_id"],
+        "version": job["version"],
+        "model": job["model"],
+        "reasoning_effort": job["reasoning_effort"],
+        "status": job["status"],
+        "concurrency": BULK_ANALYSIS_CONCURRENCY,
+        "total": len(job["items"]),
+        "counts": {
+            status: counts.get(status, 0)
+            for status in (
+                "queued", "running", "done", "cached", "failed", "cancelled",
+            )
+        },
+        "elapsed_seconds": round(end_time - job["started_at"], 1),
+    }
+    if include_items:
+        snapshot["items"] = [
+            {
+                key: item.get(key)
+                for key in (
+                    "sample_number", "status", "brand_count", "hole_count",
+                    "error", "retries", "seconds",
+                )
+            }
+            for item in job["items"]
+        ]
+    return snapshot
+
+
+def _prune_bulk_jobs() -> None:
+    """Forget the oldest finished jobs once more than the retention limit exist."""
+    finished = sorted(
+        (job for job in BULK_JOBS.values() if job["status"] != "running"),
+        key=lambda job: job["started_at"],
+    )
+    excess = len(BULK_JOBS) - BULK_JOB_RETENTION
+    for job in finished[:max(0, excess)]:
+        BULK_JOBS.pop(job["job_id"], None)
+
+
+@app.post("/api/sessions/{session_id}/analyze-bulk")
+async def start_bulk_analysis(session_id: str, request: BulkAnalysisRequest):
+    if request.version not in (1, 2):
+        raise HTTPException(422, "Analysis version must be 1 or 2.")
+    if request.model not in OPENAI_VISION_MODELS:
+        raise HTTPException(422, "Unsupported OpenAI vision model.")
+    if request.reasoning_effort not in OPENAI_REASONING_EFFORTS:
+        raise HTTPException(422, "Unsupported OpenAI reasoning effort.")
+    session = SESSIONS.get(session_id)
+    if not session:
+        raise HTTPException(404, "Video session not found. Upload the video again.")
+    if not OPENAI_API_KEY:
+        raise HTTPException(
+            503,
+            "OpenAI API key is not configured. Set OPENAI_API_KEY in backend/.env.",
+        )
+    if request.version == 2:
+        load_v2_prompt()  # Fail fast on a broken V2 prompt configuration.
+
+    sample_numbers = list(dict.fromkeys(request.sample_numbers))
+    if len(sample_numbers) > BULK_ANALYSIS_MAX_FRAMES:
+        raise HTTPException(
+            422,
+            f"A bulk job can contain at most {BULK_ANALYSIS_MAX_FRAMES} frames.",
+        )
+    invalid: list[int] = []
+    for sample_number in sample_numbers:
+        try:
+            validate_sample_number(session, sample_number)
+        except HTTPException:
+            invalid.append(sample_number)
+    if invalid:
+        shown = ", ".join(str(number) for number in invalid[:10])
+        more = f" and {len(invalid) - 10} more" if len(invalid) > 10 else ""
+        raise HTTPException(
+            422,
+            f"Frame numbers outside 1-{session['total_samples']} or the "
+            f"readable video: {shown}{more}.",
+        )
+
+    for job in BULK_JOBS.values():
+        if (
+            job["status"] == "running"
+            and job["session_id"] == session_id
+            and job["version"] == request.version
+            and job["model"] == request.model
+            and job["reasoning_effort"] == request.reasoning_effort
+        ):
+            raise HTTPException(
+                409,
+                "A bulk analysis with this version, model, and reasoning "
+                "effort is already running. Wait for it to finish or cancel it.",
+            )
+
+    job_id = uuid.uuid4().hex
+    job = {
+        "job_id": job_id,
+        "session_id": session_id,
+        "version": request.version,
+        "model": request.model,
+        "reasoning_effort": request.reasoning_effort,
+        "status": "running",
+        "cancel_requested": False,
+        "started_at": time.time(),
+        "finished_at": None,
+        "items": [
+            {"sample_number": number, "status": "queued"}
+            for number in sample_numbers
+        ],
+    }
+    BULK_JOBS[job_id] = job
+    _prune_bulk_jobs()
+    job["task"] = asyncio.create_task(_run_bulk_job(job))
+    logger.info(
+        "Bulk analysis started | job=%s | session=%s | version=%s | model=%s "
+        "| reasoning_effort=%s | frames=%s | concurrency=%s",
+        job_id,
+        session_id,
+        request.version,
+        request.model,
+        request.reasoning_effort,
+        len(sample_numbers),
+        BULK_ANALYSIS_CONCURRENCY,
+    )
+    return _bulk_job_snapshot(job)
+
+
+@app.get("/api/sessions/{session_id}/bulk-jobs")
+async def list_bulk_jobs(session_id: str):
+    jobs = sorted(
+        (job for job in BULK_JOBS.values() if job["session_id"] == session_id),
+        key=lambda job: job["started_at"],
+        reverse=True,
+    )
+    return [_bulk_job_snapshot(job, include_items=False) for job in jobs]
+
+
+@app.get("/api/bulk-jobs/{job_id}")
+async def get_bulk_job(job_id: str):
+    job = BULK_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Bulk analysis job not found.")
+    return _bulk_job_snapshot(job)
+
+
+@app.post("/api/bulk-jobs/{job_id}/cancel")
+async def cancel_bulk_job(job_id: str):
+    job = BULK_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Bulk analysis job not found.")
+    job["cancel_requested"] = True
+    return _bulk_job_snapshot(job)
 
 
 @app.delete("/api/sessions/{session_id}")

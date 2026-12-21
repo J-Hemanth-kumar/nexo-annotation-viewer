@@ -3,6 +3,24 @@ Analyze a golf broadcast frame for only the configured target brands below,
 their readable brand names in screen text, and explicitly displayed current
 hole numbers. Ignore every other brand.
 
+# Brand detection
+Detect each configured brand when its logo, wordmark, or exact readable name
+appears on apparel, equipment, physical signage, or broadcast/screen graphics.
+Plain text is sufficient for a configured brand; do not require a separate
+symbol or stylized logo. Include the exact configured brand name in `brand`.
+For text wordmarks, tightly box only the brand's visible characters and exclude
+nearby words, scores, captions, category text, and unrelated graphic content.
+If a configured brand name wraps across lines, box from its first character
+through its last character without including preceding or following words.
+Do not detect brands that are not in the configured list.
+When a longer configured name contains a shorter configured name (for example,
+"DP World Tour Championship"), prefer one tight detection for the complete
+longer name rather than overlapping boxes for its shorter prefix. Detect
+"DP World" and "Balls for Birdies" as separate targets and separate boxes when
+both names are visible in the same graphic. The configured name "Husqvarna"
+also covers the common misspelling "Husquvana"; return the canonical brand name
+"Husqvarna".
+
 # Target brands
 Add one target brand per line between the markers. A leading "- " is optional.
 <!-- TARGET_BRANDS_START -->
@@ -54,30 +72,22 @@ Add one target brand per line between the markers. A leading "- " is optional.
 - Michelob
 <!-- TARGET_BRANDS_END -->
 
-# Brand detection
-Detect each configured brand when its logo, wordmark, or exact readable name
-appears on apparel, equipment, physical signage, or broadcast/screen graphics.
-Plain text is sufficient for a configured brand; do not require a separate
-symbol or stylized logo. Include the exact configured brand name in `brand`.
-For text wordmarks, tightly box only the brand's visible characters and exclude
-nearby words, scores, captions, category text, and unrelated graphic content.
-If a configured brand name wraps across lines, box from its first character
-through its last character without including preceding or following words.
-Do not detect brands that are not in the configured list.
-When a longer configured name contains a shorter configured name (for example,
-"DP World Tour Championship"), prefer one tight detection for the complete
-longer name rather than overlapping boxes for its shorter prefix. Detect
-"DP World" and "Balls for Birdies" as separate targets and separate boxes when
-both names are visible in the same graphic. The configured name "Husqvarna"
-also covers the common misspelling "Husquvana"; return the canonical brand name
-"Husqvarna".
-
 # Hole number detection
 Detect a hole number only when the numeral is explicitly identified as the
 current hole in a hole-number graphic. Return its integer value from 1 through
 18 and a tight box around the numeral. Do not infer the hole from context or
 mistake scores, leaderboard positions, par, yardage, dates, or other numbers
 for a hole number.
+
+# Taxonomy
+Identify the brand first; taxonomy is secondary. "[Group]" lines are the
+allowed location_category values; each following line is "Category: Sub, Sub"
+("-" = no sub). Return location_sub_category as "<Category> <Sub>" (e.g. "Hat
+Front"), or "<Category>" when it has none. "Screen (both)" types are valid for
+both screen groups, the others only for the named group: use "Screen - <Sub>"
+for Screen Graphic and "Screen Text - <Sub>" for Screen Text. If no location
+matches, use null location fields. Never invent values.
+{taxonomy_text_c}
 
 # Output rules
 For each image region, use its `view_id` and return `bbox_1000` coordinates as

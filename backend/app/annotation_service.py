@@ -99,6 +99,73 @@ def _load_markdown_taxonomy() -> tuple[
     return markdown_locations, raw_to_normalized
 
 
+def _compact_taxonomy_text(subcategories_text: str) -> str:
+    """Render Part 2 of the taxonomy as one line per category for the prompt.
+
+    "# Group" becomes "[Group]", and each "## Category" with its sub
+    categories becomes "Category: Sub, Sub" ("Category: -" when it has none).
+    The Screen Graphic and Screen Text groups share many screen types, so they
+    are rendered together: shared types once, then the types unique to each.
+    The full Markdown file is still used for validation and normalization.
+    """
+    groups: dict[str, dict[str, list[str]]] = {}
+    group: dict[str, list[str]] | None = None
+    subs: list[str] | None = None
+
+    for line in subcategories_text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped == "_(no sub categories)_":
+            continue
+        if stripped.startswith("## "):
+            if group is not None:
+                subs = group.setdefault(stripped.removeprefix("## ").strip(), [])
+        elif stripped.startswith("# "):
+            group = groups.setdefault(stripped.removeprefix("# ").strip(), {})
+            subs = None
+        elif subs is not None:
+            subs.append(stripped)
+
+    def category_line(category: str, items: list[str]) -> str:
+        return f"{category}: {', '.join(items) if items else '-'}"
+
+    graphic = groups.get("Screen Graphic")
+    text = groups.get("Screen Text")
+    combine_screens = (
+        graphic is not None
+        and text is not None
+        and list(graphic) == ["Screen"]
+        and list(text) == ["Screen"]
+    )
+
+    lines: list[str] = []
+    for name, categories in groups.items():
+        if combine_screens and name == "Screen Text":
+            continue
+        if combine_screens and name == "Screen Graphic":
+            text_set = set(text["Screen"])
+            graphic_set = set(graphic["Screen"])
+            lines.append("[Screen Graphic] / [Screen Text]")
+            lines.append(category_line(
+                "Screen (both)",
+                [s for s in graphic["Screen"] if s in text_set],
+            ))
+            lines.append(category_line(
+                "Screen (Screen Graphic only)",
+                [s for s in graphic["Screen"] if s not in text_set],
+            ))
+            lines.append(category_line(
+                "Screen (Screen Text only)",
+                [s for s in text["Screen"] if s not in graphic_set],
+            ))
+            continue
+        lines.append(f"[{name}]")
+        lines.extend(
+            category_line(category, items)
+            for category, items in categories.items()
+        )
+    return "\n".join(lines)
+
+
 def load_golf_prompt_and_taxonomy() -> dict[str, Any]:
     if not GOLF_PROMPT_PATH.exists():
         raise FileNotFoundError(f"Golf prompt file not found: {GOLF_PROMPT_PATH}")
@@ -154,10 +221,14 @@ def load_golf_prompt_and_taxonomy() -> dict[str, Any]:
         "Part 2: Sub categories by Category by Group",
         1,
     )
-    taxonomy_text_g = (
-        groups_text.split("Part 1: Groups", 1)[1].strip()
+    # Groups already appear as "[Group]" headers in the compact text, so
+    # Part 1 is reduced to a single comma-separated line.
+    taxonomy_text_g = ", ".join(
+        line.strip()
+        for line in groups_text.split("Part 1: Groups", 1)[1].splitlines()
+        if line.strip()
     )
-    taxonomy_text_c = subcategories_text.strip()
+    taxonomy_text_c = _compact_taxonomy_text(subcategories_text)
 
     return {
         "prompt": prompt,

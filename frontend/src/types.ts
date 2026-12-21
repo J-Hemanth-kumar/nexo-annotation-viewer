@@ -10,6 +10,7 @@ export type SideStats = {
 
 export type Metadata = {
   session_id: string;
+  default_reasoning_effort: OpenAIReasoningEffort;
   video: string;
   fps: number;
   duration_seconds: number;
@@ -68,9 +69,49 @@ export type OpenAIVisionModel =
   | "gpt-6.1-terra"
   | "gpt-6-luna";
 
+export type OpenAIReasoningEffort =
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max";
+
+export type BulkItemStatus =
+  | "queued"
+  | "running"
+  | "done"
+  | "cached"
+  | "failed"
+  | "cancelled";
+
+export type BulkJobItem = {
+  sample_number: number;
+  status: BulkItemStatus;
+  brand_count: number | null;
+  hole_count: number | null;
+  error: string | null;
+  retries: number | null;
+  seconds: number | null;
+};
+
+export type BulkJob = {
+  job_id: string;
+  session_id: string;
+  version: 1 | 2;
+  model: string;
+  reasoning_effort: OpenAIReasoningEffort;
+  status: "running" | "completed" | "cancelled";
+  concurrency: number;
+  total: number;
+  counts: Record<BulkItemStatus, number>;
+  elapsed_seconds: number;
+  items?: BulkJobItem[];
+};
+
 export type AIResult = {
   sample_number: number;
   analysis_version: 1 | 2;
+  reasoning_effort: OpenAIReasoningEffort;
   timestamp_seconds: number;
   source_frame_index: number;
   brand_list: AIDetection[];

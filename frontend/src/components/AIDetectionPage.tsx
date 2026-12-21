@@ -1,12 +1,21 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Film, Sparkles } from "lucide-react";
 import { API_URL } from "../config";
 import type {
   AIResult,
   Metadata,
+  OpenAIReasoningEffort,
   OpenAIVisionModel,
   ReviewFrame,
 } from "../types";
+import {
+  MODEL_OPTIONS,
+  REASONING_EFFORT_OPTIONS,
+  VERSION_OPTIONS,
+  isReasoningEffort,
+  isVisionModel,
+  parseVersion,
+} from "../aiOptions";
 import { FramePreview } from "./FramePreview";
 
 type AIDetectionPageProps = {
@@ -17,7 +26,11 @@ type AIDetectionPageProps = {
   onAnalysisVersionChange: (version: 1 | 2) => void;
   visionModel: OpenAIVisionModel;
   onVisionModelChange: (model: OpenAIVisionModel) => void;
+  reasoningEffort: OpenAIReasoningEffort;
+  onReasoningEffortChange: (effort: OpenAIReasoningEffort) => void;
   onResultChange: (result: AIResult | null) => void;
+  /** Frame opened from the bulk list: load its saved result once. */
+  autoLoadRequest?: { sample: number; id: number } | null;
 };
 
 export function AIDetectionPage({
@@ -28,7 +41,10 @@ export function AIDetectionPage({
   onAnalysisVersionChange,
   visionModel,
   onVisionModelChange,
+  reasoningEffort,
+  onReasoningEffortChange,
   onResultChange,
+  autoLoadRequest = null,
 }: AIDetectionPageProps) {
   const [result, setResult] = useState<AIResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -38,13 +54,34 @@ export function AIDetectionPage({
     setError("");
     setResult(null);
     onResultChange(null);
-  }, [frame?.sample_number, analysisVersion, visionModel, onResultChange]);
+  }, [
+    frame?.sample_number,
+    analysisVersion,
+    visionModel,
+    reasoningEffort,
+    onResultChange,
+  ]);
+
+  // Frame opened from the bulk list: show the result the bulk run just saved
+  // (read from disk, no new OpenAI request). "Analyze" always re-runs the AI.
+  const autoLoadedId = useRef<number | null>(null);
+  useEffect(() => {
+    if (
+      autoLoadRequest &&
+      frame?.sample_number === autoLoadRequest.sample &&
+      autoLoadedId.current !== autoLoadRequest.id
+    ) {
+      autoLoadedId.current = autoLoadRequest.id;
+      void analyze(true);
+    }
+  }, [autoLoadRequest, frame?.sample_number]);
 
   const currentResult =
     result !== null &&
     result.sample_number === frame?.sample_number &&
     result.analysis_version === analysisVersion &&
-    result.model === visionModel
+    result.model === visionModel &&
+    result.reasoning_effort === reasoningEffort
       ? result
       : null;
   const overlayDetections = currentResult
@@ -72,7 +109,7 @@ export function AIDetectionPage({
       ]
     : [];
 
-  async function analyze() {
+  async function analyze(savedOnly = false) {
     if (!frame) return;
 
     setBusy(true);
@@ -80,9 +117,12 @@ export function AIDetectionPage({
     setResult(null);
     onResultChange(null);
     try {
+      const query = `version=${analysisVersion}&model=${encodeURIComponent(visionModel)}&reasoning_effort=${reasoningEffort}`;
       const response = await fetch(
-        `${API_URL}/api/sessions/${session.session_id}/analyze/${frame.sample_number}?version=${analysisVersion}&model=${encodeURIComponent(visionModel)}`,
-        { method: "POST" },
+        savedOnly
+          ? `${API_URL}/api/sessions/${session.session_id}/analysis/${frame.sample_number}?${query}`
+          : `${API_URL}/api/sessions/${session.session_id}/analyze/${frame.sample_number}?${query}`,
+        { method: savedOnly ? "GET" : "POST" },
       );
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "AI analysis failed");
@@ -114,11 +154,14 @@ export function AIDetectionPage({
               value={analysisVersion}
               disabled={busy}
               onChange={(event) =>
-                onAnalysisVersionChange(event.target.value === "2" ? 2 : 1)
+                onAnalysisVersionChange(parseVersion(event.target.value))
               }
             >
-              <option value={1}>Version 1</option>
-              <option value={2}>Version 2</option>
+              {VERSION_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
             </select>
           </label>
           <label className="ai-version-control">
@@ -128,19 +171,35 @@ export function AIDetectionPage({
               value={visionModel}
               disabled={busy}
               onChange={(event) => {
-                const selectedModel = event.target.value;
-                if (
-                  selectedModel === "gpt-6.2-sol" ||
-                  selectedModel === "gpt-6.1-terra" ||
-                  selectedModel === "gpt-6-luna"
-                ) {
-                  onVisionModelChange(selectedModel);
+                if (isVisionModel(event.target.value)) {
+                  onVisionModelChange(event.target.value);
                 }
               }}
             >
-              <option value="gpt-6.2-sol">6.2 sol</option>
-              <option value="gpt-6.1-terra">6.1 terra</option>
-              <option value="gpt-6-luna">6 luna</option>
+              {MODEL_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="ai-version-control">
+            <span>REASONING</span>
+            <select
+              aria-label="OpenAI reasoning effort"
+              value={reasoningEffort}
+              disabled={busy}
+              onChange={(event) => {
+                if (isReasoningEffort(event.target.value)) {
+                  onReasoningEffortChange(event.target.value);
+                }
+              }}
+            >
+              {REASONING_EFFORT_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
             </select>
           </label>
           <button

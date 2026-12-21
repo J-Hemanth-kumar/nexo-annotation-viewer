@@ -16,10 +16,12 @@ import { formatNumber, formatTimestamp } from "../format";
 import type {
   AIResult,
   Metadata,
+  OpenAIReasoningEffort,
   OpenAIVisionModel,
   ReviewFrame,
 } from "../types";
 import { AIDetectionPage } from "./AIDetectionPage";
+import { BulkAnalysisPanel } from "./BulkAnalysisPanel";
 import { FramePreview } from "./FramePreview";
 
 type ComparisonView =
@@ -82,8 +84,15 @@ export function ComparisonPage({
   const [analysisVersion, setAnalysisVersion] = useState<1 | 2>(1);
   const [visionModel, setVisionModel] =
     useState<OpenAIVisionModel>("gpt-6.2-sol");
+  const [reasoningEffort, setReasoningEffort] =
+    useState<OpenAIReasoningEffort>(metadata.default_reasoning_effort);
   const [frameInput, setFrameInput] = useState("1");
   const [selectedSample, setSelectedSample] = useState(1);
+  // Frame opened from the bulk list: show its saved AI result automatically.
+  const [savedResultRequest, setSavedResultRequest] = useState<{
+    sample: number;
+    id: number;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [frameInfoCollapsed, setFrameInfoCollapsed] = useState(false);
@@ -104,7 +113,8 @@ export function ComparisonPage({
   const currentAiResult =
     aiResult?.sample_number === selectedSample &&
     aiResult.analysis_version === analysisVersion &&
-    aiResult.model === visionModel
+    aiResult.model === visionModel &&
+    aiResult.reasoning_effort === reasoningEffort
       ? aiResult
       : null;
   const identifiedBrands =
@@ -210,6 +220,7 @@ export function ComparisonPage({
 
     setFrameInput(String(sampleNumber));
     setSelectedSample(sampleNumber);
+    setSavedResultRequest(null);
     setComparison(null);
     if (sampleNumber !== selectedSample) {
       setAiResult(null);
@@ -523,7 +534,10 @@ export function ComparisonPage({
                     onAnalysisVersionChange={setAnalysisVersion}
                     visionModel={visionModel}
                     onVisionModelChange={setVisionModel}
+                    reasoningEffort={reasoningEffort}
+                    onReasoningEffortChange={setReasoningEffort}
                     onResultChange={updateAIResult}
+                    autoLoadRequest={savedResultRequest}
                   />
                 );
               }
@@ -625,6 +639,27 @@ export function ComparisonPage({
         </button>
       </div>
       <section className="review-results">
+        {hasAi && (
+          <BulkAnalysisPanel
+            sessionId={metadata.session_id}
+            totalFrames={metadata.total_sampled_frames}
+            listedFrames={metadata.comparison_frames}
+            initialSettings={{
+              version: analysisVersion,
+              model: visionModel,
+              reasoningEffort,
+            }}
+            onOpenFrame={(sampleNumber, settings) => {
+              // Switch the AI panel to the job's settings so the frame's
+              // saved result is shown without a new OpenAI request.
+              setAnalysisVersion(settings.version);
+              setVisionModel(settings.model);
+              setReasoningEffort(settings.reasoningEffort);
+              void loadFrame(sampleNumber);
+              setSavedResultRequest({ sample: sampleNumber, id: Date.now() });
+            }}
+          />
+        )}
         <div
           className={`review-box-counts panel-count-${visiblePanels.length}`}
         >

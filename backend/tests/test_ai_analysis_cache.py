@@ -3,15 +3,19 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import HTTPException
 
 from backend.app.main import (
     DEFAULT_OPENAI_VISION_MODEL,
+    OPENAI_REASONING_EFFORT,
+    OPENAI_REASONING_EFFORTS,
     SESSIONS,
     ai_analysis_directory,
     analyze_ai_frame,
+    get_saved_ai_analysis,
     load_cached_ai_analysis,
     load_v2_prompt,
 )
@@ -66,7 +70,7 @@ class AIAnalysisCacheTests(unittest.TestCase):
             patch("backend.app.main.OPENAI_API_KEY", ""),
             patch("backend.app.main.read_source_sample") as read_sample,
         ):
-            result = analyze_ai_frame(self.session_id, 6324)
+            result = get_saved_ai_analysis(self.session_id, 6324)
 
         read_sample.assert_not_called()
         self.assertEqual(result["brand_list"], metadata["brand_list"])
@@ -77,6 +81,31 @@ class AIAnalysisCacheTests(unittest.TestCase):
         )
         self.assertFalse(result["cached_image_only"])
 
+    def test_analyze_ignores_saved_analysis_and_runs_again(self):
+        analyzed_dir = self.analyzed_dir()
+        (analyzed_dir / "sample_6324.jpg").write_bytes(b"saved annotated frame")
+        (analyzed_dir / "sample_6324.json").write_text(
+            json.dumps({
+                "sample_number": 6324,
+                "brand_list": [],
+                "model": DEFAULT_OPENAI_VISION_MODEL,
+            }),
+            encoding="utf-8",
+        )
+
+        # Without an API key a fresh analysis must fail instead of
+        # returning the saved result.
+        with patch("backend.app.main.OPENAI_API_KEY", ""):
+            with self.assertRaises(HTTPException) as raised:
+                analyze_ai_frame(self.session_id, 6324)
+
+        self.assertEqual(raised.exception.status_code, 503)
+
+    def test_saved_analysis_lookup_returns_404_when_missing(self):
+        with self.assertRaises(HTTPException) as raised:
+            get_saved_ai_analysis(self.session_id, 6324)
+        self.assertEqual(raised.exception.status_code, 404)
+
     def test_existing_image_without_metadata_is_used_as_legacy_cache(self):
         analyzed_dir = self.analyzed_dir()
         image_bytes = b"legacy annotated frame"
@@ -86,7 +115,7 @@ class AIAnalysisCacheTests(unittest.TestCase):
             patch("backend.app.main.OPENAI_API_KEY", ""),
             patch("backend.app.main.read_source_sample") as read_sample,
         ):
-            result = analyze_ai_frame(self.session_id, 6324)
+            result = get_saved_ai_analysis(self.session_id, 6324)
 
         read_sample.assert_not_called()
         self.assertEqual(result["brand_list"], [])
@@ -186,7 +215,7 @@ class AIAnalysisCacheTests(unittest.TestCase):
             patch("backend.app.main.OPENAI_API_KEY", ""),
             patch("backend.app.main.read_source_sample") as read_sample,
         ):
-            result = analyze_ai_frame(self.session_id, 6324, version=2)
+            result = get_saved_ai_analysis(self.session_id, 6324, version=2)
 
         read_sample.assert_not_called()
         self.assertEqual(result["analysis_version"], 2)
@@ -222,6 +251,36 @@ class AIAnalysisCacheTests(unittest.TestCase):
             )
         )
 
+    def test_analysis_cache_is_separate_for_each_reasoning_effort(self):
+        alternative_effort = next(
+            effort
+            for effort in OPENAI_REASONING_EFFORTS
+            if effort != OPENAI_REASONING_EFFORT
+        )
+        default_effort_dir = ai_analysis_directory(
+            SESSIONS[self.session_id],
+            1,
+            reasoning_effort=OPENAI_REASONING_EFFORT,
+        )
+        alternative_effort_dir = ai_analysis_directory(
+            SESSIONS[self.session_id],
+            1,
+            reasoning_effort=alternative_effort,
+        )
+
+        self.assertNotEqual(default_effort_dir, alternative_effort_dir)
+        default_effort_dir.mkdir(parents=True)
+        (default_effort_dir / "sample_1888.jpg").write_bytes(b"default effort")
+
+        self.assertIsNone(
+            load_cached_ai_analysis(
+                SESSIONS[self.session_id],
+                1888,
+                56610,
+                reasoning_effort=alternative_effort,
+            )
+        )
+
     def test_rejects_unavailable_model_before_api_or_video_access(self):
         with (
             patch("backend.app.main.OPENAI_API_KEY", ""),
@@ -236,6 +295,107 @@ class AIAnalysisCacheTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.status_code, 422)
         read_sample.assert_not_called()
+
+    def test_rejects_unsupported_reasoning_effort_before_api_or_video_access(self):
+        with (
+            patch("backend.app.main.OPENAI_API_KEY", ""),
+            patch("backend.app.main.read_source_sample") as read_sample,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                analyze_ai_frame(
+                    self.session_id,
+                    6324,
+                    reasoning_effort="invalid",
+                )
+
+        self.assertEqual(raised.exception.status_code, 422)
+        read_sample.assert_not_called()
+
+    def test_selected_reasoning_effort_is_sent_to_api(self):
+        class Frame:
+            shape = (10, 10, 3)
+
+            def copy(self):
+                return self
+
+        SESSIONS[self.session_id].update({"width": 10, "height": 10})
+        frame = Frame()
+        taxonomy = {
+            "prompt": "{taxonomy_text_g}{taxonomy_text_c}",
+            "categories": [],
+            "locations_by_category": {},
+            "location_to_category": {},
+            "raw_to_normalized": {},
+            "taxonomy_text_g": "",
+            "taxonomy_text_c": "",
+        }
+        response = SimpleNamespace(
+            id="test-response",
+            usage=SimpleNamespace(
+                prompt_tokens=1,
+                completion_tokens=1,
+                total_tokens=2,
+                prompt_tokens_details=None,
+                completion_tokens_details=None,
+            ),
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content='{"brand_list":[],"hole_number_list":[]}'
+                    )
+                )
+            ],
+        )
+
+        with (
+            patch("backend.app.main.OPENAI_API_KEY", "test-key"),
+            patch(
+                "backend.app.main.read_source_sample",
+                return_value=(frame, 0),
+            ),
+            patch(
+                "backend.app.main.build_analysis_views",
+                return_value=[
+                    {
+                        "view_id": "whole",
+                        "bounds": (0, 0, 10, 10),
+                        "image_b64": "encoded-frame",
+                    }
+                ],
+            ),
+            patch(
+                "backend.app.main.load_golf_prompt_and_taxonomy",
+                return_value=taxonomy,
+            ),
+            patch(
+                "backend.app.main.load_v2_prompt",
+                return_value=("focused prompt", ["Nexo"]),
+            ),
+            patch("backend.app.main.append_openai_usage"),
+            patch("backend.app.main._draw_ai_detections", return_value=frame),
+            patch(
+                "backend.app.main.encode_and_save_frame",
+                return_value=b"annotated-frame",
+            ),
+            patch("openai.OpenAI") as openai_client,
+        ):
+            openai_client.return_value.chat.completions.create.return_value = (
+                response
+            )
+
+            for version in (1, 2):
+                analyze_ai_frame(
+                    self.session_id,
+                    6324,
+                    version=version,
+                    reasoning_effort="low",
+                )
+                request = (
+                    openai_client.return_value.chat.completions.create
+                    .call_args.kwargs
+                )
+                self.assertEqual(request["reasoning_effort"], "low")
+                self.assertNotIn("max_completion_tokens", request)
 
 
 if __name__ == "__main__":
