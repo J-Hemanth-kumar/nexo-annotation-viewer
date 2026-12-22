@@ -675,8 +675,8 @@ Tagboard Lower Third
 Team Selections
 Team Win Probability
 Team Winners
-Tee Times
 Tee Off Countdown
+Tee Times
 The Course
 The Home Stretch
 The key stretch

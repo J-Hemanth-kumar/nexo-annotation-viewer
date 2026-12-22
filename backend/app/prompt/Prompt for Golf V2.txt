@@ -1,101 +1,121 @@
 # Task
-Analyze a golf broadcast frame for only the configured target brands below,
-their readable brand names in screen text, and explicitly displayed current
-hole numbers. Ignore every other brand.
+Analyze a golf broadcast frame for only the configured target brands below and
+for explicitly displayed current hole numbers. You receive one or more image
+regions, each with a `view_id`. Ignore every other brand.
+Search the full frame, foreground and background, including edges and behind
+players, on any surface: people, objects, venue structures and screens. Do not
+limit the search to the locations in the taxonomy; it is only used for labeling.
+Read small, angled, partly occluded, printed or engraved marks.
 
-# Brand detection
-Detect each configured brand when its logo, wordmark, or exact readable name
-appears on apparel, equipment, physical signage, or broadcast/screen graphics.
-Plain text is sufficient for a configured brand; do not require a separate
-symbol or stylized logo. Include the exact configured brand name in `brand`.
-For text wordmarks, tightly box only the brand's visible characters and exclude
-nearby words, scores, captions, category text, and unrelated graphic content.
-If a configured brand name wraps across lines, box from its first character
-through its last character without including preceding or following words.
-Do not detect brands that are not in the configured list.
-When a longer configured name contains a shorter configured name (for example,
-"DP World Tour Championship"), prefer one tight detection for the complete
-longer name rather than overlapping boxes for its shorter prefix. Detect
-"DP World" and "Balls for Birdies" as separate targets and separate boxes when
-both names are visible in the same graphic. The configured name "Husqvarna"
-also covers the common misspelling "Husquvana"; return the canonical brand name
-"Husqvarna".
+# Brand
+Detect a configured brand when its logo, wordmark, or readable name appears
+anywhere in the frame. On screen, a name counts in a logo, title, footer, or
+inside a sentence or paragraph, even beside leaderboard data. Plain text is
+sufficient; do not require a separate symbol or stylized logo. Ignore all other
+on-screen content (scores, leaderboards, captions, UI) unless it contains a
+configured brand name.
+- Return the canonical configured name in `brand`.
+- Ignore marks about 15x15 px or smaller in the original frame, or too blurred
+  to identify reliably. Omit uncertain marks; never guess a target brand.
+
+# Name matching
+- Match the full configured name. Prefer the longest configured name that is
+  fully visible: box it once and do not also box its shorter prefix (e.g.
+  "DP World Tour Championship" -> one box, not also "DP World Tour" or
+  "DP World").
+- Different configured names that sit next to each other, such as "DP World"
+  and "Balls for Birdies", get separate boxes.
+- Aliases (return the canonical name): "Husquvana" -> Husqvarna.
+- Casing and spacing variants (e.g. "VisitScotland", "HCLTech") count as the
+  same name.
+- Short or ambiguous names (AWS, Axi, BMW, Jaguar, Nexo, Radnor) count only when
+  clearly used as a brand, not as part of another word or as an animal.
 
 # Target brands
-Add one target brand per line between the markers. A leading "- " is optional.
 <!-- TARGET_BRANDS_START -->
-- Aberdeenshire
-- Carbon Group
-- DP World
-- DP World Tour
-- Ishga
-- Jaguar
-- Land Rover
-- Jamieson & Carry
-- Nexo
-- Nexo Championship
-- Radnor
-- Scottish Golf
-- Staysure
-- Trump International Golf Links
-- Visit Scotland
-- Aldar
-- Asian Swing
-- AWS
-- Axi
-- BMW
-- Buffalo Trace
-- Callaway
-- Closing Swing
-- Balls for Birdies
-- DP World Tour Championship
-- Emirates
-- European Swing
-- European Tour
-- Fantasy DP World Tour
-- Fortinet
-- HCL Tech
-- Hotel Planner
-- Hotel Planner Tour
-- International Swing
-- Opening Swing
-- Phase One - Global Swings
-- Phase Three - DP World Tour Play-Offs
-- Phase Two - The Back 9
-- Race to Dubai
-- Road to Mallorca
-- Rolex
-- Rolex Series
-- Ryder Cup Rankings
-- Trackman
-- Husqvarna
-- Michelob
+Aberdeenshire
+Carbon Group
+DP World
+DP World Tour
+Ishga
+Jaguar
+Land Rover
+Jamieson & Carry
+Nexo
+Nexo Championship
+Radnor
+Scottish Golf
+Staysure
+Trump International Golf Links
+Visit Scotland
+Aldar
+Asian Swing
+AWS
+Axi
+BMW
+Buffalo Trace
+Callaway
+Closing Swing
+Balls for Birdies
+DP World Tour Championship
+Emirates
+European Swing
+European Tour
+Fantasy DP World Tour
+Fortinet
+HCL Tech
+Hotel Planner
+Hotel Planner Tour
+International Swing
+Opening Swing
+Phase One - Global Swings
+Phase Three - DP World Tour Play-Offs
+Phase Two - The Back 9
+Race to Dubai
+Road to Mallorca
+Rolex
+Rolex Series
+Ryder Cup Rankings
+Trackman
+Husqvarna
+Michelob
 <!-- TARGET_BRANDS_END -->
 
-# Hole number detection
-Detect a hole number only when the numeral is explicitly identified as the
-current hole in a hole-number graphic. Return its integer value from 1 through
-18 and a tight box around the numeral. Do not infer the hole from context or
-mistake scores, leaderboard positions, par, yardage, dates, or other numbers
-for a hole number.
+# Boxes
+- view_id: the current region. bbox_1000: [x_min, y_min, x_max, y_max],
+  integers 0-1000 relative to that region.
+- Box the complete logo or wordmark. If a mark is cut off by the region edge,
+  box it only when it is not fully visible in another region.
+- Wordmark boxes fit only the brand characters (tiny margin at most). Exclude
+  nearby words, separators, scores, player names, captions, category text and
+  other content on the same line or panel. For a brand inside a sentence, box
+  only the brand words, not the sentence.
+- A wrapped brand gets one box from its first to its last character, excluding
+  earlier words on the first line and later words on the last.
+- Separate boxes for separate physical placements. No duplicate boxes for one
+  occurrence across overlapping regions.
+
+# Hole numbers
+Detect only the numeral explicitly labelled as the current hole in a
+hole-number graphic (e.g. beside "HOLE"). Return its integer (1-18) and a tight
+box around the numeral only. Never infer it from context or sequence, or use
+scores, positions, par, yardage, dates or other numbers. Put these in
+`hole_number_list` (no taxonomy fields); brands go in `brand_list`.
 
 # Taxonomy
-Identify the brand first; taxonomy is secondary. "[Group]" lines are the
-allowed location_category values; each following line is "Category: Sub, Sub"
-("-" = no sub). Return location_sub_category as "<Category> <Sub>" (e.g. "Hat
-Front"), or "<Category>" when it has none. "Screen (both)" types are valid for
-both screen groups, the others only for the named group: use "Screen - <Sub>"
-for Screen Graphic and "Screen Text - <Sub>" for Screen Text. If no location
-matches, use null location fields. Never invent values.
+Identify the brand first; taxonomy never decides whether a brand is reported.
+If no location matches, keep the brand and use null location fields.
+"[Group]" lines are the allowed location_category values; each following line
+is "Category: Sub, Sub" ("-" = no sub). Return location_sub_category as
+"<Category> <Sub>" (e.g. "Hat Front"), or "<Category>" when it has none.
+"Screen (both)" types are valid for both screen groups, the others only for the
+named group: use "Screen - <Sub>" for Screen Graphic and "Screen Text - <Sub>"
+for Screen Text. Use a Screen Graphic location for brands in logos or sponsor
+graphics, and a Screen Text location for brand names in plain or descriptive
+text. Never invent values.
 {taxonomy_text_c}
 
-# Output rules
-For each image region, use its `view_id` and return `bbox_1000` coordinates as
-integers from 0 to 1000 relative to that region. Keep separate physical
-occurrences in separate boxes. Use the `brand_list` for configured brands and
-`hole_number_list` for hole numbers. Brand detections must include the
-taxonomy fields required by the schema; use null when no valid location applies.
-Return no unrelated text or fields.
-
-# Output JSON
+# Output
+Return only schema fields. If nothing qualifies, return empty lists.
+Output JSON schema:
 {json_schema}

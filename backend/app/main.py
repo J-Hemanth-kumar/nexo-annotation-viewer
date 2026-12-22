@@ -1109,6 +1109,39 @@ def get_ai_frame(session_id: str, sample_number: int):
     }
 
 
+def _log_llm_input(
+    sample_number: Any,
+    version: Any,
+    model: str,
+    reasoning_effort: Any,
+    messages: list[dict[str, Any]],
+) -> None:
+    """Log the exact LLM input; base64 image data is replaced by its size."""
+    lines: list[str] = []
+    for message in messages:
+        content = message["content"]
+        if isinstance(content, str):
+            lines.append(f"[{message['role']}]\n{content}")
+            continue
+        for part in content:
+            if part.get("type") == "image_url":
+                url = part["image_url"]["url"]
+                lines.append(
+                    f"[{message['role']}] <image detail="
+                    f"{part['image_url'].get('detail')} base64_chars={len(url)}>"
+                )
+            else:
+                lines.append(f"[{message['role']}] {part.get('text')}")
+    logger.info(
+        "LLM RAW INPUT | sample=%s | version=%s | model=%s | effort=%s\n%s",
+        sample_number,
+        version,
+        model,
+        reasoning_effort,
+        "\n".join(lines),
+    )
+
+
 @app.post("/api/sessions/{session_id}/analyze/{sample_number}")
 def analyze_ai_frame(
     session_id: str,
@@ -1324,6 +1357,52 @@ def analyze_ai_frame(
         # 8. Send frame to OpenAI Vision and record usage for this API key.
         openai_started_at = datetime.now(timezone.utc)
         openai_started = time.perf_counter()
+        request_messages = [
+            {
+                "role": "system",
+                "content": golf_prompt
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            "Detect all eligible brands and any explicit "
+                            "current-hole number in these regions. Use "
+                            "region-relative coordinates and preserve "
+                            "unidentified-logo boxes."
+                        ),
+                    },
+                    *[
+                        content_part
+                        for view in analysis_views
+                        for content_part in (
+                            {
+                                "type": "text",
+                                "text": (
+                                    f"Region {view['view_id']} "
+                                    f"(view_id={view['view_id']})."
+                                ),
+                            },
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": (
+                                        "data:image/jpeg;base64,"
+                                        f"{view['image_b64']}"
+                                    ),
+                                    "detail": "high",
+                                },
+                            },
+                        )
+                    ],
+                ],
+            }
+        ]
+        _log_llm_input(
+            sample_number, version, model, reasoning_effort, request_messages
+        )
         try:
             response = client.chat.completions.create(
                 model=model,
@@ -1336,49 +1415,7 @@ def analyze_ai_frame(
                         "schema": schema
                     }
                 },
-                messages=[
-                    {
-                        "role": "system",
-                        "content": golf_prompt
-                    },
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": (
-                                    "Detect all eligible brands and any explicit "
-                                    "current-hole number in these regions. Use "
-                                    "region-relative coordinates and preserve "
-                                    "unidentified-logo boxes."
-                                ),
-                            },
-                            *[
-                                content_part
-                                for view in analysis_views
-                                for content_part in (
-                                    {
-                                        "type": "text",
-                                        "text": (
-                                            f"Region {view['view_id']} "
-                                            f"(view_id={view['view_id']})."
-                                        ),
-                                    },
-                                    {
-                                        "type": "image_url",
-                                        "image_url": {
-                                            "url": (
-                                                "data:image/jpeg;base64,"
-                                                f"{view['image_b64']}"
-                                            ),
-                                            "detail": "high",
-                                        },
-                                    },
-                                )
-                            ],
-                        ],
-                    }
-                ]
+                messages=request_messages,
             )
         except Exception as exc:
             append_openai_usage({
@@ -1429,9 +1466,15 @@ def analyze_ai_frame(
         })
 
         # 9. Parse structured response
-        result = json.loads(
-            response.choices[0].message.content or "{}"
+        raw_output = response.choices[0].message.content or ""
+        logger.info(
+            "LLM RAW OUTPUT | sample=%s | finish_reason=%s | request_id=%s\n%s",
+            sample_number,
+            response.choices[0].finish_reason,
+            response.id,
+            raw_output,
         )
+        result = json.loads(raw_output or "{}")
         logger.info(
             "AI model raw detections (pre-dedup) | sample=%s | count=%s | detections=%s",
             sample_number,

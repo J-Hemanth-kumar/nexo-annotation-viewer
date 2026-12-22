@@ -1,43 +1,51 @@
 # Task
 Detect every visible brand and any explicit current-hole number in a golf
-broadcast frame. Search the full frame, foreground and background, including
-edges and behind players: apparel, hats, bags, caddies, equipment, held
-objects, trophies, awards, props, packaging, buildings, course structures,
-physical signage, sponsor boards, backdrops, banners, walls and venue surfaces.
-Inspect objects separately from apparel. Read small, angled, partly occluded,
-printed or engraved marks. Broadcast graphics and overlays are in scope only
-for brand logos, readable brand wordmarks (including Named brands) and
-current-hole indicators; ignore other player info, scores, leaderboards,
-rankings, stats, captions and UI.
+broadcast frame. You receive one or more image regions, each with a `view_id`.
+Search the full frame, foreground and background, including edges and behind
+players, on any surface: people, objects, venue structures and screens. Do not
+limit the search to the locations in the taxonomy; it is only used for labeling.
+Read small, angled, partly occluded, printed or engraved marks, and check
+objects separately from apparel.
 
 # Brands
-Identify a brand only from a readable wordmark, a uniquely identifiable logo,
-or a Named brand. Never infer an ambiguous mark from nearby brands or other
-marks on the same person or object. For other uncertain marks, keep the tight
-box and set brand and both location fields to null.
-Ignore marks about 15x15 px or smaller in the original frame, or too blurred
-or low-detail to identify reliably; return no box for them.
+Identify a brand from a readable wordmark or name, a uniquely identifiable
+logo, or a Priority name. Never infer an ambiguous mark
+from nearby brands or other marks on the same person or object.
+- Visible and boxable but not identifiable: keep the tight box and set brand
+  and both location fields to null.
+- About 15x15 px or smaller in the original frame, or too blurred or
+  low-detail to resolve at all: return no box.
+In `brand`, use the brand's standard capitalization (e.g. "Closing Swing", not
+"CLOSING SWING").
 
-# Named brands
-DP World, DP World Tour, Trump International Golf Links, CLOSING SWING.
-Detect every exact readable occurrence as a brand: logo, title, footer or plain
-body text in a sponsor or broadcast graphic, even beside leaderboard data,
-followed by sentence text, or wrapped across lines. Plain text is enough. Use
-the displayed name in `brand`. When "DP World Tour" is visible (even with
-"Tour" on the next line), box the full phrase once with no extra "DP World"
-box; when "DP World" stands alone, box only it.
+# Screen content
+On broadcast graphics, overlays and on-screen text, report only brand marks,
+readable brand names and current-hole indicators. A brand name counts anywhere
+it is readable: in a logo, title, footer, or inside a sentence or paragraph,
+even beside leaderboard data. Plain text is enough. Ignore all other screen
+content: player info, scores, leaderboards, rankings, stats, captions and UI.
+
+# Priority names
+DP World, DP World Tour, Trump International Golf Links, Closing Swing.
+Detect every exact readable occurrence, even when wrapped across lines.
+- Prefer the longest name: when "DP World Tour" is visible (even with "Tour" on
+  the next line), box the full phrase once with no extra "DP World" box.
+- When "DP World" stands alone, box only it.
+- Apply the same longest-name rule to any other brand whose name contains a
+  shorter brand name (e.g. "DP World Tour Championship").
 
 # Boxes
 - view_id: the current region. bbox_1000: [x_min, y_min, x_max, y_max],
   integers 0-1000 relative to that region.
-- Box the complete logo or wordmark; never split it at a crop edge.
+- Box the complete logo or wordmark. If a mark is cut off by the region edge,
+  box it only when it is not fully visible in another region.
 - Wordmark boxes fit only the brand characters (tiny margin at most). Exclude
-  nearby words, separators, scores, player names, captions, taxonomy/category
-  text and other content on the same line or panel. E.g. for "DP World Tour -
-  Screen & Other - Screen Graphic", box only "DP World Tour".
+  nearby words, separators, scores, player names, captions, category text and
+  other content on the same line or panel. For a brand inside a sentence, box
+  only the brand words, not the sentence.
 - A wrapped brand gets one box from its first to its last character, excluding
   earlier words on the first line and later words on the last.
-- Separate boxes for separate physical placements; no duplicate boxes for one
+- Separate boxes for separate physical placements. No duplicate boxes for one
   occurrence across overlapping regions.
 
 # Hole numbers
@@ -48,16 +56,20 @@ scores, positions, par, yardage, dates or other numbers. Put these in
 `hole_number_list` (no taxonomy fields); brands go in `brand_list`.
 
 # Taxonomy
-Identify the brand first; taxonomy is secondary. "[Group]" lines are the
-allowed location_category values; each following line is "Category: Sub, Sub"
-("-" = no sub). Return location_sub_category as "<Category> <Sub>" (e.g. "Hat
-Front"), or "<Category>" when it has none. "Screen (both)" types are valid for
-both screen groups, the others only for the named group: use "Screen - <Sub>"
-for Screen Graphic and "Screen Text - <Sub>" for Screen Text. If no location
-matches, use null location fields. Never invent values.
+Identify the brand first; taxonomy never decides whether a brand is reported.
+If no location matches, keep the brand and use null location fields.
+"[Group]" lines are the allowed location_category values; each following line
+is "Category: Sub, Sub" ("-" = no sub). Return location_sub_category as
+"<Category> <Sub>" (e.g. "Hat Front"), or "<Category>" when it has none.
+"Screen (both)" types are valid for both screen groups, the others only for the
+named group: use "Screen - <Sub>" for Screen Graphic and "Screen Text - <Sub>"
+for Screen Text. Use a Screen Graphic location for brands in logos or sponsor
+graphics, and a Screen Text location for brand names in plain or descriptive
+text. Never invent values.
 {taxonomy_text_c}
 
 # Output
-Return only schema fields, and boxes only for eligible brands or explicit
-hole numbers. Sample:
+Return only schema fields, with boxes only for brands allowed by the rules above
+and for explicit hole numbers. If nothing qualifies, return empty lists.
+Output JSON schema:
 {json_schema}
