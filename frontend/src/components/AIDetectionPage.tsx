@@ -30,7 +30,7 @@ type AIDetectionPageProps = {
   onReasoningEffortChange: (effort: OpenAIReasoningEffort) => void;
   onResultChange: (result: AIResult | null) => void;
   /** Frame opened from the bulk list: load its saved result once. */
-  autoLoadRequest?: { sample: number; id: number } | null;
+  savedAnalysisRequest?: { sample: number; id: number } | null;
 };
 
 export function AIDetectionPage({
@@ -44,37 +44,36 @@ export function AIDetectionPage({
   reasoningEffort,
   onReasoningEffortChange,
   onResultChange,
-  autoLoadRequest = null,
+  savedAnalysisRequest = null,
 }: AIDetectionPageProps) {
   const [result, setResult] = useState<AIResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  // Loading a frame reads the matching saved result from disk (GET, no
+  // OpenAI request); changing version/model/reasoning re-reads it for those
+  // settings. Only the "Analyze" button calls OpenAI.
+  const requestSeq = useRef(0);
   useEffect(() => {
+    requestSeq.current += 1;
+    setBusy(false);
     setError("");
     setResult(null);
     onResultChange(null);
+    if (
+      savedAnalysisRequest &&
+      frame?.sample_number === savedAnalysisRequest.sample
+    ) {
+      void analyze(true);
+    }
   }, [
     frame?.sample_number,
+    savedAnalysisRequest,
     analysisVersion,
     visionModel,
     reasoningEffort,
     onResultChange,
   ]);
-
-  // Frame opened from the bulk list: show the result the bulk run just saved
-  // (read from disk, no new OpenAI request). "Analyze" always re-runs the AI.
-  const autoLoadedId = useRef<number | null>(null);
-  useEffect(() => {
-    if (
-      autoLoadRequest &&
-      frame?.sample_number === autoLoadRequest.sample &&
-      autoLoadedId.current !== autoLoadRequest.id
-    ) {
-      autoLoadedId.current = autoLoadRequest.id;
-      void analyze(true);
-    }
-  }, [autoLoadRequest, frame?.sample_number]);
 
   const currentResult =
     result !== null &&
@@ -112,6 +111,7 @@ export function AIDetectionPage({
   async function analyze(savedOnly = false) {
     if (!frame) return;
 
+    const seq = ++requestSeq.current;
     setBusy(true);
     setError("");
     setResult(null);
@@ -124,18 +124,22 @@ export function AIDetectionPage({
           : `${API_URL}/api/sessions/${session.session_id}/analyze/${frame.sample_number}?${query}`,
         { method: savedOnly ? "GET" : "POST" },
       );
+      if (seq !== requestSeq.current) return;
+      if (savedOnly && response.status === 404) return;
       const data = await response.json();
+      if (seq !== requestSeq.current) return;
       if (!response.ok) throw new Error(data.detail || "AI analysis failed");
       setResult(data);
       onResultChange(data);
     } catch (requestError) {
+      if (seq !== requestSeq.current) return;
       setError(
         requestError instanceof Error
           ? requestError.message
           : "AI analysis failed",
       );
     } finally {
-      setBusy(false);
+      if (seq === requestSeq.current) setBusy(false);
     }
   }
 

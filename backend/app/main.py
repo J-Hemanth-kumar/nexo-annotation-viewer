@@ -61,6 +61,12 @@ OPENAI_REASONING_EFFORT = os.getenv(
     "OPENAI_REASONING_EFFORT",
     "high",
 ).strip().lower()
+# A brand the model reports as partly hidden or cut off by the frame edge is
+# kept only when its confidence (0-100) reaches this threshold (V1 and V2).
+PARTIAL_BRAND_MIN_CONFIDENCE = int(
+    os.getenv("PARTIAL_BRAND_MIN_CONFIDENCE", "60")
+)
+
 UNIDENTIFIED_BRAND_LABELS = {
     "unknown",
     "unknown brand",
@@ -917,14 +923,7 @@ def read_matching_saved_analysis(
     model: str,
     reasoning_effort: str,
 ) -> dict[str, Any] | None:
-    """Return the saved analysis only if it was produced with exactly this
-    version, model and reasoning effort.
-
-    The saved JSON must record all three settings. A result saved with other
-    settings, without a recorded setting (older files), without JSON metadata
-    (image-only files) or that cannot be read counts as not saved, so the
-    frame is analyzed again and the new result overwrites it.
-    """
+    """Return valid metadata from this version/model/reasoning cache folder."""
     metadata_path = (
         ai_analysis_directory(session, version, model, reasoning_effort)
         / f"sample_{sample_number}.json"
@@ -938,13 +937,16 @@ def read_matching_saved_analysis(
     if (
         not isinstance(result, dict)
         or result.get("sample_number") != sample_number
-        or result.get("analysis_version") != version
-        or result.get("model") != model
-        or result.get("reasoning_effort") != reasoning_effort
+        or result.get("analysis_version", version) != version
+        or result.get("model", model) != model
+        or result.get("reasoning_effort", reasoning_effort) != reasoning_effort
         or not isinstance(result.get("brand_list"), list)
         or not isinstance(result.get("hole_number_list", []), list)
     ):
         return None
+    result["analysis_version"] = version
+    result["model"] = model
+    result["reasoning_effort"] = reasoning_effort
     result.setdefault("hole_number_list", [])
     return result
 
@@ -1142,6 +1144,61 @@ def _log_llm_input(
     )
 
 
+@app.get("/api/sessions/{session_id}/analysis/{sample_number}")
+def get_saved_ai_analysis(
+    session_id: str,
+    sample_number: int,
+    version: int = 1,
+    model: str = DEFAULT_OPENAI_VISION_MODEL,
+    reasoning_effort: str = OPENAI_REASONING_EFFORT,
+):
+    if version not in (1, 2):
+        raise HTTPException(422, "Analysis version must be 1 or 2.")
+    if model not in OPENAI_VISION_MODELS:
+        raise HTTPException(422, "Unsupported OpenAI vision model.")
+    if reasoning_effort not in OPENAI_REASONING_EFFORTS:
+        raise HTTPException(422, "Unsupported OpenAI reasoning effort.")
+
+    session = SESSIONS.get(session_id)
+    if not session:
+        raise HTTPException(404, "Video session not found. Upload the video again.")
+
+    source_index = validate_sample_number(session, sample_number)
+    cached_result = load_cached_ai_analysis(
+        session,
+        sample_number,
+        source_index,
+        version,
+        model,
+        reasoning_effort,
+    )
+    if cached_result is not None:
+        return cached_result
+
+    analysis_dir = ai_analysis_directory(session, version, model, reasoning_effort)
+    metadata_path = analysis_dir / f"sample_{sample_number}.json"
+    image_path = analysis_dir / f"sample_{sample_number}.jpg"
+    if metadata_path.is_file() or not image_path.is_file():
+        raise HTTPException(404, "No saved AI analysis for this frame.")
+    try:
+        image_bytes = image_path.read_bytes()
+    except OSError as exc:
+        raise HTTPException(500, "Could not read the saved AI frame image.") from exc
+
+    return {
+        "sample_number": sample_number,
+        "analysis_version": version,
+        "timestamp_seconds": round((sample_number - 1) * session["interval"], 3),
+        "source_frame_index": source_index,
+        "brand_list": [],
+        "hole_number_list": [],
+        "model": model,
+        "reasoning_effort": reasoning_effort,
+        "annotated_image": base64.b64encode(image_bytes).decode("ascii"),
+        "cached_image_only": True,
+    }
+
+
 @app.post("/api/sessions/{session_id}/analyze/{sample_number}")
 def analyze_ai_frame(
     session_id: str,
@@ -1165,16 +1222,6 @@ def analyze_ai_frame(
         )
 
     source_index = validate_sample_number(session, sample_number)
-    cached_result = load_cached_ai_analysis(
-        session,
-        sample_number,
-        source_index,
-        version,
-        model,
-        reasoning_effort,
-    )
-    if cached_result is not None:
-        return cached_result
 
     focused_prompt = None
     target_brand_names: list[str] = []
@@ -1248,6 +1295,15 @@ def analyze_ai_frame(
             brand_schema["enum"] = [*target_brand_names, None]
 
         # 6. Structured response schema
+        brand_item_properties: dict[str, Any] = {
+            "visibility": {"type": "string", "enum": ["full", "partial"]},
+            "confidence": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100,
+            },
+        }
+        brand_item_required = ["visibility", "confidence"]
         schema = {
             "type": "object",
             "additionalProperties": False,
@@ -1265,6 +1321,7 @@ def analyze_ai_frame(
                                 ],
                             },
                             "brand": brand_schema,
+                            **brand_item_properties,
                             "location_category": {
                                 "type": ["string", "null"],
                                 "enum": [*allowed_categories, None]
@@ -1286,6 +1343,7 @@ def analyze_ai_frame(
                         "required": [
                             "view_id",
                             "brand",
+                            *brand_item_required,
                             "location_category",
                             "location_sub_category",
                             "bbox_1000"
@@ -1343,11 +1401,13 @@ def analyze_ai_frame(
             "{json_schema}",
             (
                 '{"brand_list":[{"view_id":"top_left","brand":"Example Brand",'
-                '"location_category":"Player Apparel",'
+                + '"visibility":"full","confidence":95,'
+                + '"location_category":"Player Apparel",'
                 '"location_sub_category":"Hat Front",'
                 '"bbox_1000":[100,100,200,200]},'
                 '{"view_id":"top_right","brand":null,'
-                '"location_category":null,"location_sub_category":null,'
+                + '"visibility":"partial","confidence":40,'
+                + '"location_category":null,"location_sub_category":null,'
                 '"bbox_1000":[300,300,350,350]}],'
                 '"hole_number_list":[{"view_id":"top_left",'
                 '"hole_number":9,"bbox_1000":[50,20,80,80]}]}'
@@ -1492,6 +1552,29 @@ def analyze_ai_frame(
             frame_width,
             frame_height,
         )
+
+        confident_detections = []
+        for item in mapped_detections:
+            confidence = item.get("confidence")
+            if (
+                item.get("visibility") == "partial"
+                and (
+                    isinstance(confidence, bool)
+                    or not isinstance(confidence, (int, float))
+                    or confidence < PARTIAL_BRAND_MIN_CONFIDENCE
+                )
+            ):
+                logger.info(
+                    "Dropped low-confidence partial brand | sample=%s | "
+                    "brand=%s | confidence=%s | min=%s",
+                    sample_number,
+                    item.get("brand"),
+                    confidence,
+                    PARTIAL_BRAND_MIN_CONFIDENCE,
+                )
+                continue
+            confident_detections.append(item)
+        mapped_detections = confident_detections
 
         model_detection_count = len(mapped_detections)
         mapped_detections = remove_overlapping_view_duplicates(
@@ -1649,12 +1732,16 @@ def analyze_ai_frame(
                     if category is None:
                         missing_taxonomy_count += 1
 
-            cleaned.append({
+            cleaned_item = {
                 "brand": brand,
                 "location_category": category,
                 "location_sub_category": normalized_location,
                 "bbox_1000": [x1, y1, x2, y2],
-            })
+            }
+            if item.get("visibility") in ("full", "partial"):
+                cleaned_item["visibility"] = item["visibility"]
+                cleaned_item["confidence"] = item.get("confidence")
+            cleaned.append(cleaned_item)
 
         if missing_taxonomy_count:
             logger.warning(

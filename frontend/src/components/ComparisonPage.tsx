@@ -81,15 +81,16 @@ export function ComparisonPage({
   const [includeFiltered, setIncludeFiltered] = useState(false);
   const [comparison, setComparison] = useState<ReviewFrame | null>(null);
   const [aiResult, setAiResult] = useState<AIResult | null>(null);
-  const [analysisVersion, setAnalysisVersion] = useState<1 | 2>(1);
+  const [analysisVersion, setAnalysisVersion] = useState<1 | 2>(2);
   const [visionModel, setVisionModel] =
-    useState<OpenAIVisionModel>("gpt-6.2-sol");
+    useState<OpenAIVisionModel>("gpt-6.1-terra");
   const [reasoningEffort, setReasoningEffort] =
-    useState<OpenAIReasoningEffort>(metadata.default_reasoning_effort);
+    useState<OpenAIReasoningEffort>("medium");
   const [frameInput, setFrameInput] = useState("1");
   const [selectedSample, setSelectedSample] = useState(1);
-  // Frame opened from the bulk list: show its saved AI result automatically.
-  const [savedResultRequest, setSavedResultRequest] = useState<{
+  // Load a matching saved AI result whenever a frame is loaded (Compare /
+  // Load frame / bulk list). Only the Analyze button calls OpenAI.
+  const [savedAnalysisRequest, setSavedAnalysisRequest] = useState<{
     sample: number;
     id: number;
   } | null>(null);
@@ -220,7 +221,7 @@ export function ComparisonPage({
 
     setFrameInput(String(sampleNumber));
     setSelectedSample(sampleNumber);
-    setSavedResultRequest(null);
+    setSavedAnalysisRequest(null);
     setComparison(null);
     if (sampleNumber !== selectedSample) {
       setAiResult(null);
@@ -240,6 +241,7 @@ export function ComparisonPage({
 
       setComparison(data);
       setFrameInput(String(sampleNumber));
+      setSavedAnalysisRequest({ sample: sampleNumber, id: Date.now() });
     } catch (requestError) {
       setError(
         requestError instanceof Error
@@ -537,7 +539,7 @@ export function ComparisonPage({
                     reasoningEffort={reasoningEffort}
                     onReasoningEffortChange={setReasoningEffort}
                     onResultChange={updateAIResult}
-                    autoLoadRequest={savedResultRequest}
+                    savedAnalysisRequest={savedAnalysisRequest}
                   />
                 );
               }
@@ -656,7 +658,6 @@ export function ComparisonPage({
               setVisionModel(settings.model);
               setReasoningEffort(settings.reasoningEffort);
               void loadFrame(sampleNumber);
-              setSavedResultRequest({ sample: sampleNumber, id: Date.now() });
             }}
           />
         )}

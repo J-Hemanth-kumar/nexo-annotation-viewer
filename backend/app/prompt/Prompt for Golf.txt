@@ -11,12 +11,20 @@ objects separately from apparel.
 Identify a brand from a readable wordmark or name, a uniquely identifiable
 logo, or a Priority name. Never infer an ambiguous mark
 from nearby brands or other marks on the same person or object.
+- In `brand`, use the standard capitalization (e.g. "Closing Swing", not
+  "CLOSING SWING").
 - Visible and boxable but not identifiable: keep the tight box and set brand
   and both location fields to null.
 - About 15x15 px or smaller in the original frame, or too blurred or
   low-detail to resolve at all: return no box.
-In `brand`, use the brand's standard capitalization (e.g. "Closing Swing", not
-"CLOSING SWING").
+- `visibility`: "full" when the whole mark is visible; "partial" when it is
+  partly hidden (by a person, object or graphic) or cut off by the frame edge.
+  Box only the visible part of a partial mark.
+- `confidence` (integer 0-100): how sure you are of the identification. Clear
+  full marks 85-100. For partial marks, score by how much is readable: most of
+  it 70-90, a fragment that still points to one brand 50-69, an ambiguous
+  fragment below 50. Low-confidence partial marks are filtered out afterwards,
+  so report them honestly rather than omitting them.
 
 # Screen content
 On broadcast graphics, overlays and on-screen text, report only brand marks,
@@ -49,11 +57,13 @@ Detect every exact readable occurrence, even when wrapped across lines.
   occurrence across overlapping regions.
 
 # Hole numbers
-Detect only the numeral explicitly labelled as the current hole in a
-hole-number graphic (e.g. beside "HOLE"). Return its integer (1-18) and a tight
-box around the numeral only. Never infer it from context or sequence, or use
-scores, positions, par, yardage, dates or other numbers. Put these in
-`hole_number_list` (no taxonomy fields); brands go in `brand_list`.
+Detect the current hole number only from a hole-info graphic: either a numeral
+labelled "HOLE", or the standard badge where a prominent numeral sits directly
+above or beside its own "PAR n" and yardage lines (e.g. a "5" over "PAR 4" and
+"386 YDS"). Return that numeral as an integer (1-18) with a tight box around the
+numeral only. Never infer it from context or sequence, and never use scores,
+leaderboard positions, dates, or the par or yardage values themselves. Put
+these in `hole_number_list` (no taxonomy fields); brands go in `brand_list`.
 
 # Taxonomy
 Identify the brand first; taxonomy never decides whether a brand is reported.
