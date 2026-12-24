@@ -96,6 +96,14 @@ Michelob
   integers 0-1000 relative to that region.
 - Box the complete logo or wordmark. If a mark is cut off by the region edge,
   box it only when it is not fully visible in another region.
+- A wide mark (e.g. a ground watermark or banner) may be split across regions
+  and fully visible in none. Report it in EVERY region that shows part of it,
+  with a tight box around the part visible there, running exactly to the region
+  edge where it is cut. Check the neighbouring regions: if the mark continues
+  into the next region, you must also report that continuation there, even when
+  it is faint, semi-transparent or behind a graphic such as a leaderboard.
+  Never leave the rest of a split mark unreported because it was already boxed
+  in another region. The pieces are joined afterwards.
 - Wordmark boxes fit only the brand characters (tiny margin at most). Exclude
   nearby words, separators, scores, player names, captions, category text and
   other content on the same line or panel. For a brand inside a sentence, box
@@ -103,16 +111,25 @@ Michelob
 - A wrapped brand gets one box from its first to its last character, excluding
   earlier words on the first line and later words on the last.
 - Separate boxes for separate physical placements. No duplicate boxes for one
-  occurrence across overlapping regions.
+  occurrence that is fully visible in several overlapping regions; but a mark
+  split across regions gets one box per region, as described above.
 
 # Hole numbers
-Detect the current hole number only from a hole-info graphic: either a numeral
-labelled "HOLE", or the standard badge where a prominent numeral sits directly
+Detect the current hole number only from a hole-info graphic or sign: either a
+numeral labelled "HOLE", or a badge where a prominent numeral sits directly
 above or beside its own "PAR n" and yardage lines (e.g. a "5" over "PAR 4" and
-"386 YDS"). Return that numeral as an integer (1-18) with a tight box around the
-numeral only. Never infer it from context or sequence, and never use scores,
-leaderboard positions, dates, or the par or yardage values themselves. Put
-these in `hole_number_list` (no taxonomy fields); brands go in `brand_list`.
+"386 YDS"). This applies both to on-screen broadcast graphics (top-left
+overlays, lower-thirds) and to physical signage in the scene, such as a tee
+totem, tee-box sign or hole marker, even when the yardage is shown in two units
+(e.g. "183 Yds - 167 Mts") or separated from the numeral by a divider line, and
+even when the sign also carries a sponsor logo or a leaderboard.
+Return EVERY such numeral you can see, one entry and one box each, even when
+several show the same hole (e.g. an overlay "6" and a totem "6"). Do not stop
+after the first one; scan all regions for each. Return each as an integer
+(1-18) with a tight box around the numeral only. Never infer it from context or
+sequence, and never use scores, leaderboard positions or rows, dates, or the par
+or yardage values themselves. Put these in `hole_number_list` (no taxonomy
+fields); brands go in `brand_list`.
 
 # Taxonomy
 Identify the brand first; taxonomy never decides whether a brand is reported.
