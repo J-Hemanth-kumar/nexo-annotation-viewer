@@ -61,11 +61,17 @@ OPENAI_REASONING_EFFORT = os.getenv(
     "OPENAI_REASONING_EFFORT",
     "high",
 ).strip().lower()
-# A brand the model reports as partly hidden or cut off by the frame edge is
-# kept only when its confidence (0-100) reaches this threshold (V1 and V2).
-PARTIAL_BRAND_MIN_CONFIDENCE = int(
-    os.getenv("PARTIAL_BRAND_MIN_CONFIDENCE", "60")
+# A brand (full or partial) is kept only when its confidence (0-100) reaches
+# this threshold (V1 and V2). PARTIAL_BRAND_MIN_CONFIDENCE is the old env name.
+BRAND_MIN_CONFIDENCE = int(
+    os.getenv(
+        "BRAND_MIN_CONFIDENCE",
+        os.getenv("PARTIAL_BRAND_MIN_CONFIDENCE", "60"),
+    )
 )
+# Brand boxes this many pixels or smaller (both sides, original frame) are
+# dropped as unreadable.
+BRAND_MIN_BOX_PX = int(os.getenv("BRAND_MIN_BOX_PX", "15"))
 
 UNIDENTIFIED_BRAND_LABELS = {
     "unknown",
@@ -1296,14 +1302,13 @@ def analyze_ai_frame(
 
         # 6. Structured response schema
         brand_item_properties: dict[str, Any] = {
-            "visibility": {"type": "string", "enum": ["full", "partial"]},
             "confidence": {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 100,
             },
         }
-        brand_item_required = ["visibility", "confidence"]
+        brand_item_required = ["confidence"]
         schema = {
             "type": "object",
             "additionalProperties": False,
@@ -1401,12 +1406,12 @@ def analyze_ai_frame(
             "{json_schema}",
             (
                 '{"brand_list":[{"view_id":"top_left","brand":"Example Brand",'
-                + '"visibility":"full","confidence":95,'
+                + '"confidence":95,'
                 + '"location_category":"Player Apparel",'
                 '"location_sub_category":"Hat Front",'
                 '"bbox_1000":[100,100,200,200]},'
                 '{"view_id":"top_right","brand":null,'
-                + '"visibility":"partial","confidence":40,'
+                + '"confidence":40,'
                 + '"location_category":null,"location_sub_category":null,'
                 '"bbox_1000":[300,300,350,350]}],'
                 '"hole_number_list":[{"view_id":"top_left",'
@@ -1556,21 +1561,36 @@ def analyze_ai_frame(
         confident_detections = []
         for item in mapped_detections:
             confidence = item.get("confidence")
-            if (
-                item.get("visibility") == "partial"
-                and (
-                    isinstance(confidence, bool)
-                    or not isinstance(confidence, (int, float))
-                    or confidence < PARTIAL_BRAND_MIN_CONFIDENCE
-                )
-            ):
+            valid_confidence = (
+                not isinstance(confidence, bool)
+                and isinstance(confidence, (int, float))
+            )
+            if not valid_confidence or confidence < BRAND_MIN_CONFIDENCE:
                 logger.info(
-                    "Dropped low-confidence partial brand | sample=%s | "
+                    "Dropped low-confidence brand | sample=%s | "
                     "brand=%s | confidence=%s | min=%s",
                     sample_number,
                     item.get("brand"),
                     confidence,
-                    PARTIAL_BRAND_MIN_CONFIDENCE,
+                    BRAND_MIN_CONFIDENCE,
+                )
+                continue
+            # bbox_1000 is frame-normalised (0-1000) after view mapping.
+            x1, y1, x2, y2 = item["bbox_1000"]
+            box_w_px = (x2 - x1) * frame_width / 1000
+            box_h_px = (y2 - y1) * frame_height / 1000
+            if (
+                box_w_px <= BRAND_MIN_BOX_PX
+                and box_h_px <= BRAND_MIN_BOX_PX
+            ):
+                logger.info(
+                    "Dropped tiny brand box | sample=%s | brand=%s | "
+                    "size=%.1fx%.1f px | max=%s",
+                    sample_number,
+                    item.get("brand"),
+                    box_w_px,
+                    box_h_px,
+                    BRAND_MIN_BOX_PX,
                 )
                 continue
             confident_detections.append(item)
@@ -1738,9 +1758,8 @@ def analyze_ai_frame(
                 "location_sub_category": normalized_location,
                 "bbox_1000": [x1, y1, x2, y2],
             }
-            if item.get("visibility") in ("full", "partial"):
-                cleaned_item["visibility"] = item["visibility"]
-                cleaned_item["confidence"] = item.get("confidence")
+            if "confidence" in item:
+                cleaned_item["confidence"] = item["confidence"]
             cleaned.append(cleaned_item)
 
         if missing_taxonomy_count:

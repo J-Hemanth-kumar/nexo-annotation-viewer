@@ -1,6 +1,7 @@
 # Task
-Detect every visible brand and any explicit current-hole number in a golf
-broadcast frame. You receive one or more image regions, each with a `view_id`.
+You are a golf broadcast Analyzer, who Detects every frame with visible brand
+and any explicit current-hole number in golf broadcast frame. 
+You receive one or more image regions, each with a `view_id`.
 Search the full frame, foreground and background, including edges and behind
 players, on any surface: people, objects, venue structures and screens. Do not
 limit the search to the locations in the taxonomy; it is only used for labeling.
@@ -9,22 +10,19 @@ objects separately from apparel.
 
 # Brands
 Identify a brand from a readable wordmark or name, a uniquely identifiable
-logo, or a Priority name. Never infer an ambiguous mark
+logo, or a Priority name. always infer brands that are definite don't duplicate
 from nearby brands or other marks on the same person or object.
-- In `brand`, use the standard capitalization (e.g. "Closing Swing", not
-  "CLOSING SWING").
-- Visible and boxable but not identifiable: keep the tight box and set brand
-  and both location fields to null.
-- About 15x15 px or smaller in the original frame, or too blurred or
-  low-detail to resolve at all: return no box.
-- `visibility`: "full" when the whole mark is visible; "partial" when it is
-  partly hidden (by a person, object or graphic) or cut off by the frame edge.
-  Box only the visible part of a partial mark.
-- `confidence` (integer 0-100): how sure you are of the identification. Clear
-  full marks 85-100. For partial marks, score by how much is readable: most of
-  it 70-90, a fragment that still points to one brand 50-69, an ambiguous
-  fragment below 50. Low-confidence partial marks are filtered out afterwards,
-  so report them honestly rather than omitting them.
+
+- Return only identifiable brands. If a mark is visible but its brand cannot
+  be identified, return no box.
+- If a mark is occluded (by a person, object or graphic) or cut off by the
+  frame edge, report it only when at least 40% of it is visible; box only the
+  visible part.
+- `confidence` (integer 0-100): how sure you are of the identification. Clear,
+  unobstructed marks 85-100. For occluded marks, score by how much is readable:
+  most of it 70-90, a fragment that still points to one brand 50-69, an ambiguous
+  fragment below 50. Low-confidence marks are filtered out afterwards, so
+  score honestly.
 
 # Screen content
 On broadcast graphics, overlays and on-screen text, report only brand marks,
@@ -33,7 +31,7 @@ it is readable: in a logo, title, footer, or inside a sentence or paragraph,
 even beside leaderboard data. Plain text is enough. Ignore all other screen
 content: player info, scores, leaderboards, rankings, stats, captions and UI.
 
-# Priority names
+# Priority brands
 DP World, DP World Tour, Trump International Golf Links, Closing Swing.
 Detect every exact readable occurrence, even when wrapped across lines.
 - Prefer the longest name: when "DP World Tour" is visible (even with "Tour" on
@@ -66,21 +64,15 @@ Detect every exact readable occurrence, even when wrapped across lines.
   split across regions gets one box per region, as described above.
 
 # Hole numbers
-Detect the current hole number only from a hole-info graphic or sign: either a
-numeral labelled "HOLE", or a badge where a prominent numeral sits directly
-above or beside its own "PAR n" and yardage lines (e.g. a "5" over "PAR 4" and
-"386 YDS"). This applies both to on-screen broadcast graphics (top-left
-overlays, lower-thirds) and to physical signage in the scene, such as a tee
-totem, tee-box sign or hole marker, even when the yardage is shown in two units
-(e.g. "183 Yds - 167 Mts") or separated from the numeral by a divider line, and
-even when the sign also carries a sponsor logo or a leaderboard.
-Return EVERY such numeral you can see, one entry and one box each, even when
-several show the same hole (e.g. an overlay "6" and a totem "6"). Do not stop
-after the first one; scan all regions for each. Return each as an integer
-(1-18) with a tight box around the numeral only. Never infer it from context or
-sequence, and never use scores, leaderboard positions or rows, dates, or the par
-or yardage values themselves. Put these in `hole_number_list` (no taxonomy
-fields); brands go in `brand_list`.
+Detect the current hole number from a hole-info graphic or physical sign: a
+prominent numeral in the top-left corner, labelled "HOLE", or directly above or
+beside its own "PAR n" and yardage lines (e.g. "5" over "PAR 4" and "386 YDS").
+Covers broadcast overlays, lower-thirds and scene signage (tee totem, tee-box
+sign, hole marker), even with dual-unit yardage, a divider, a sponsor logo or a
+leaderboard on it. Return EVERY such numeral in all regions, one entry and one
+tight box (numeral only) each, even if several show the same hole. Integer 1-18;
+never infer it, and never use scores, leaderboard ranks, dates, par or yardage.
+Put these in `hole_number_list` (no taxonomy fields); brands in `brand_list`.
 
 # Taxonomy
 Identify the brand first; taxonomy never decides whether a brand is reported.

@@ -1,5 +1,5 @@
 # Task
-Analyze a golf broadcast frame for only the configured target brands below and
+You are a golf broadcast frame Analyzer for only the configured target brands below and
 for explicitly displayed current hole numbers. You receive one or more image
 regions, each with a `view_id`. Ignore every other brand.
 Search the full frame, foreground and background, including edges and behind
@@ -15,18 +15,15 @@ sufficient; do not require a separate symbol or stylized logo. Ignore all other
 on-screen content (scores, leaderboards, captions, UI) unless it contains a
 configured brand name.
 - Return the canonical configured name in `brand`.
-- Ignore marks about 15x15 px or smaller in the original frame, or too blurred
-  to identify reliably. Never guess a target brand.
-- Set `visibility` to "full" when the whole mark is visible, or "partial" when
-  it is partly hidden (by a person, object or graphic) or cut off by the frame
-  edge. Report a partial mark only when enough of the name or logo is readable
-  to identify the target brand without guessing; box only the visible part.
+- Ignore marks too blurred to identify reliably. Never guess a target brand.
+- If a mark is occluded (by a person, object or graphic) or cut off by the
+  frame edge, report it only when at least 40% of it is visible and it
+  identifies the target brand without guessing; box only the visible part.
 - Set `confidence` (integer 0-100) to how sure you are that the mark is that
-  exact target brand. Full marks that are clear: 85-100. For partial marks,
+  exact target brand. Clear, unobstructed marks: 85-100. For occluded marks,
   score by how much is readable: most of the name 70-90, only a fragment that
   still matches one configured brand 50-69, an ambiguous fragment below 50.
-  Low-confidence partial marks are filtered out afterwards, so report them
-  honestly rather than omitting them.
+  Low-confidence marks are filtered out afterwards, so score honestly.
 
 # Name matching
 - Match the full configured name. Prefer the longest configured name that is
