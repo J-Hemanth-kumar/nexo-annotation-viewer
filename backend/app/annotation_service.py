@@ -37,6 +37,27 @@ def normalize_taxonomy_category(category: str) -> str:
     )
 
 
+# The taxonomy file lists the screen types once, in three categories (under any
+# group). They are expanded into the two label groups below, so saved labels
+# stay "Screen - X" (Screen Graphic) and "Screen Text - X" (Screen Text).
+SCREEN_BOTH = "Screen (both)"
+SCREEN_GRAPHIC_ONLY = "Screen (Screen Graphic only)"
+SCREEN_TEXT_ONLY = "Screen (Screen Text only)"
+SCREEN_LIST_CATEGORIES = (SCREEN_BOTH, SCREEN_GRAPHIC_ONLY, SCREEN_TEXT_ONLY)
+
+
+def _check_screen_lists(screen_lists: dict[str, list[str]]) -> None:
+    seen: dict[str, str] = {}
+    for category in SCREEN_LIST_CATEGORIES:
+        for name in screen_lists.get(category, []):
+            if name in seen:
+                raise ValueError(
+                    f'Screen type "{name}" is listed in both '
+                    f'"{seen[name]}" and "{category}" in the taxonomy.'
+                )
+            seen[name] = category
+
+
 def _load_markdown_taxonomy() -> tuple[
     dict[str, list[str]],
     dict[str, str],
@@ -53,6 +74,8 @@ def _load_markdown_taxonomy() -> tuple[
     lines = GOLF_TAXONOMY_MD_PATH.read_text(
         encoding="utf-8"
     ).splitlines()
+
+    screen_lists: dict[str, list[str]] = {}
 
     for line in lines:
         stripped = line.strip()
@@ -71,6 +94,9 @@ def _load_markdown_taxonomy() -> tuple[
             markdown_locations.setdefault(current_group, [])
         elif stripped.startswith("## "):
             current_prefix = stripped.removeprefix("## ").strip()
+        elif current_prefix in SCREEN_LIST_CATEGORIES and stripped:
+            if not stripped.startswith("#"):
+                screen_lists.setdefault(current_prefix, []).append(stripped)
         elif current_group and current_prefix and stripped:
             if stripped == "_(no sub categories)_":
                 markdown_locations[current_group].append(current_prefix)
@@ -89,6 +115,24 @@ def _load_markdown_taxonomy() -> tuple[
                     normalized_location = f"{current_prefix} {stripped}".strip()
                 markdown_locations[current_group].append(normalized_location)
 
+    _check_screen_lists(screen_lists)
+    graphic_types = [
+        *screen_lists.get(SCREEN_BOTH, []),
+        *screen_lists.get(SCREEN_GRAPHIC_ONLY, []),
+    ]
+    text_types = [
+        *screen_lists.get(SCREEN_BOTH, []),
+        *screen_lists.get(SCREEN_TEXT_ONLY, []),
+    ]
+    if graphic_types:
+        markdown_locations.setdefault("Screen Graphic", []).extend(
+            f"Screen - {name}" for name in graphic_types
+        )
+    if text_types:
+        markdown_locations.setdefault("Screen Text", []).extend(
+            f"Screen Text - {name}" for name in text_types
+        )
+
     if not markdown_locations:
         return None
 
@@ -104,65 +148,54 @@ def _compact_taxonomy_text(subcategories_text: str) -> str:
 
     "# Group" becomes "[Group]", and each "## Category" with its sub
     categories becomes "Category: Sub, Sub" ("Category: -" when it has none).
-    The Screen Graphic and Screen Text groups share many screen types, so they
-    are rendered together: shared types once, then the types unique to each.
-    The full Markdown file is still used for validation and normalization.
+    The three screen-type categories (see SCREEN_LIST_CATEGORIES) are printed
+    as one "[Screen Graphic] / [Screen Text]" block right after the group that
+    holds them. The full Markdown file is still used for validation and
+    normalization.
     """
     groups: dict[str, dict[str, list[str]]] = {}
     group: dict[str, list[str]] | None = None
     subs: list[str] | None = None
+    screen_group: str | None = None
+    screen_lists: dict[str, list[str]] = {}
+    group_name: str | None = None
 
     for line in subcategories_text.splitlines():
         stripped = line.strip()
         if not stripped or stripped == "_(no sub categories)_":
             continue
         if stripped.startswith("## "):
-            if group is not None:
-                subs = group.setdefault(stripped.removeprefix("## ").strip(), [])
+            category = stripped.removeprefix("## ").strip()
+            if category in SCREEN_LIST_CATEGORIES:
+                screen_group = group_name
+                subs = screen_lists.setdefault(category, [])
+            elif group is not None:
+                subs = group.setdefault(category, [])
         elif stripped.startswith("# "):
-            group = groups.setdefault(stripped.removeprefix("# ").strip(), {})
+            group_name = stripped.removeprefix("# ").strip()
+            group = groups.setdefault(group_name, {})
             subs = None
         elif subs is not None:
             subs.append(stripped)
 
+    _check_screen_lists(screen_lists)
+
     def category_line(category: str, items: list[str]) -> str:
         return f"{category}: {', '.join(items) if items else '-'}"
 
-    graphic = groups.get("Screen Graphic")
-    text = groups.get("Screen Text")
-    combine_screens = (
-        graphic is not None
-        and text is not None
-        and list(graphic) == ["Screen"]
-        and list(text) == ["Screen"]
-    )
-
     lines: list[str] = []
     for name, categories in groups.items():
-        if combine_screens and name == "Screen Text":
-            continue
-        if combine_screens and name == "Screen Graphic":
-            text_set = set(text["Screen"])
-            graphic_set = set(graphic["Screen"])
-            lines.append("[Screen Graphic] / [Screen Text]")
-            lines.append(category_line(
-                "Screen (both)",
-                [s for s in graphic["Screen"] if s in text_set],
-            ))
-            lines.append(category_line(
-                "Screen (Screen Graphic only)",
-                [s for s in graphic["Screen"] if s not in text_set],
-            ))
-            lines.append(category_line(
-                "Screen (Screen Text only)",
-                [s for s in text["Screen"] if s not in graphic_set],
-            ))
-            continue
         lines.append(f"[{name}]")
         lines.extend(
             category_line(category, items)
             for category, items in categories.items()
         )
+        if screen_lists and name == screen_group:
+            lines.append("[Screen Graphic] / [Screen Text]")
+            lines.extend(
+                category_line(category, screen_lists.get(category, []))
+                for category in SCREEN_LIST_CATEGORIES
+            )
     return "\n".join(lines)
 
 

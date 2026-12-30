@@ -6,8 +6,27 @@ from typing import Any
 import cv2
 
 
-def build_analysis_views(frame: Any) -> list[dict[str, Any]]:
+def build_analysis_views(
+    frame: Any,
+    single_view: bool = False,
+) -> list[dict[str, Any]]:
     height, width = frame.shape[:2]
+    if single_view:
+        # One region covering the whole frame (no tiling, no overlap).
+        success, encoded = cv2.imencode(
+            ".jpg",
+            frame,
+            [int(cv2.IMWRITE_JPEG_QUALITY), 92],
+        )
+        if not success:
+            raise ValueError("Could not encode analysis view full.")
+        return [
+            {
+                "view_id": "full",
+                "bounds": (0, 0, width, height),
+                "image_b64": base64.b64encode(encoded.tobytes()).decode("ascii"),
+            }
+        ]
     middle_x = width // 2
     middle_y = height // 2
     overlap_x = max(1, round(width * 0.08))

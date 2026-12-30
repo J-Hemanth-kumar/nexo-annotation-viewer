@@ -42,6 +42,9 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 V2_PROMPT_PATH = (
     BACKEND_DIR / "app" / "prompt" / "Prompt for Golf V2.txt"
 )
+V3_PROMPT_PATH = (
+    BACKEND_DIR / "app" / "prompt" / "Prompt for Golf V3.txt"
+)
 V2_BRAND_LIST_START = "<!-- TARGET_BRANDS_START -->"
 V2_BRAND_LIST_END = "<!-- TARGET_BRANDS_END -->"
 
@@ -997,7 +1000,7 @@ def ai_analysis_directory(
     model: str = DEFAULT_OPENAI_VISION_MODEL,
     reasoning_effort: str = OPENAI_REASONING_EFFORT,
 ) -> Path:
-    if version not in (1, 2):
+    if version not in (1, 2, 3):
         raise ValueError(f"Unsupported AI analysis version: {version}")
     if model not in OPENAI_VISION_MODELS:
         raise ValueError(f"Unsupported OpenAI vision model: {model}")
@@ -1006,7 +1009,7 @@ def ai_analysis_directory(
             f"Unsupported OpenAI reasoning effort: {reasoning_effort}"
         )
 
-    version_folder = "analyzed" if version == 1 else "analyzed_v2"
+    version_folder = {1: "analyzed", 2: "analyzed_v2", 3: "analyzed_v3"}[version]
     model_folder = model.replace(".", "_").replace("-", "_")
     folder_name = f"{version_folder}_{model_folder}"
     if reasoning_effort != OPENAI_REASONING_EFFORT:
@@ -1014,13 +1017,15 @@ def ai_analysis_directory(
     return session["folder"] / "frames" / folder_name
 
 
-def load_v2_prompt() -> tuple[str, list[str]]:
+def load_v2_prompt(version: int = 2) -> tuple[str, list[str]]:
+    """Load the focused (target-brand) prompt for version 2 or 3."""
+    prompt_path = V3_PROMPT_PATH if version == 3 else V2_PROMPT_PATH
     try:
-        prompt = V2_PROMPT_PATH.read_text(encoding="utf-8")
+        prompt = prompt_path.read_text(encoding="utf-8")
     except OSError as exc:
         raise HTTPException(
             500,
-            "Could not read the Version 2 AI prompt configuration.",
+            f"Could not read the Version {version} AI prompt configuration.",
         ) from exc
 
     start_index = prompt.find(V2_BRAND_LIST_START)
@@ -1028,7 +1033,7 @@ def load_v2_prompt() -> tuple[str, list[str]]:
     if start_index < 0 or end_index <= start_index:
         raise HTTPException(
             500,
-            "The Version 2 prompt is missing its target-brand list markers.",
+            f"The Version {version} prompt is missing its target-brand list markers.",
         )
 
     list_start = start_index + len(V2_BRAND_LIST_START)
@@ -1048,7 +1053,7 @@ def load_v2_prompt() -> tuple[str, list[str]]:
             400,
             (
                 "Add at least one target brand between TARGET_BRANDS_START "
-                "and TARGET_BRANDS_END in backend/app/prompt/Prompt for Golf V2.txt."
+                f"and TARGET_BRANDS_END in {prompt_path.relative_to(BACKEND_DIR).as_posix()}."
             ),
         )
 
@@ -1158,8 +1163,8 @@ def get_saved_ai_analysis(
     model: str = DEFAULT_OPENAI_VISION_MODEL,
     reasoning_effort: str = OPENAI_REASONING_EFFORT,
 ):
-    if version not in (1, 2):
-        raise HTTPException(422, "Analysis version must be 1 or 2.")
+    if version not in (1, 2, 3):
+        raise HTTPException(422, "Analysis version must be 1, 2 or 3.")
     if model not in OPENAI_VISION_MODELS:
         raise HTTPException(422, "Unsupported OpenAI vision model.")
     if reasoning_effort not in OPENAI_REASONING_EFFORTS:
@@ -1213,8 +1218,8 @@ def analyze_ai_frame(
     model: str = DEFAULT_OPENAI_VISION_MODEL,
     reasoning_effort: str = OPENAI_REASONING_EFFORT,
 ):
-    if version not in (1, 2):
-        raise HTTPException(422, "Analysis version must be 1 or 2.")
+    if version not in (1, 2, 3):
+        raise HTTPException(422, "Analysis version must be 1, 2 or 3.")
     if model not in OPENAI_VISION_MODELS:
         raise HTTPException(422, "Unsupported OpenAI vision model.")
     if reasoning_effort not in OPENAI_REASONING_EFFORTS:
@@ -1231,8 +1236,8 @@ def analyze_ai_frame(
 
     focused_prompt = None
     target_brand_names: list[str] = []
-    if version == 2:
-        focused_prompt, target_brand_names = load_v2_prompt()
+    if version in (2, 3):
+        focused_prompt, target_brand_names = load_v2_prompt(version)
 
     if not OPENAI_API_KEY:
         raise HTTPException(
@@ -1262,7 +1267,7 @@ def analyze_ai_frame(
     )
 
     try:
-        analysis_views = build_analysis_views(frame)
+        analysis_views = build_analysis_views(frame, single_view=version == 3)
     except ValueError as exc:
         raise HTTPException(
             status_code=500,
@@ -1275,7 +1280,7 @@ def analyze_ai_frame(
         # 4. Load the detection prompt and authoritative Markdown taxonomy
         taxonomy = load_golf_prompt_and_taxonomy()
 
-        golf_prompt = focused_prompt if version == 2 else taxonomy["prompt"]
+        golf_prompt = focused_prompt if version in (2, 3) else taxonomy["prompt"]
 
         allowed_categories = taxonomy["categories"]
 
@@ -1297,7 +1302,7 @@ def analyze_ai_frame(
         brand_schema: dict[str, Any] = {
             "type": ["string", "null"]
         }
-        if version == 2:
+        if version in (2, 3):
             brand_schema["enum"] = [*target_brand_names, None]
 
         # 6. Structured response schema
@@ -2059,8 +2064,8 @@ def _prune_bulk_jobs() -> None:
 
 @app.post("/api/sessions/{session_id}/analyze-bulk")
 async def start_bulk_analysis(session_id: str, request: BulkAnalysisRequest):
-    if request.version not in (1, 2):
-        raise HTTPException(422, "Analysis version must be 1 or 2.")
+    if request.version not in (1, 2, 3):
+        raise HTTPException(422, "Analysis version must be 1, 2 or 3.")
     if request.model not in OPENAI_VISION_MODELS:
         raise HTTPException(422, "Unsupported OpenAI vision model.")
     if request.reasoning_effort not in OPENAI_REASONING_EFFORTS:
@@ -2073,8 +2078,8 @@ async def start_bulk_analysis(session_id: str, request: BulkAnalysisRequest):
             503,
             "OpenAI API key is not configured. Set OPENAI_API_KEY in backend/.env.",
         )
-    if request.version == 2:
-        load_v2_prompt()  # Fail fast on a broken V2 prompt configuration.
+    if request.version in (2, 3):
+        load_v2_prompt(request.version)  # Fail fast on a broken prompt config.
 
     sample_numbers = list(dict.fromkeys(request.sample_numbers))
     if len(sample_numbers) > BULK_ANALYSIS_MAX_FRAMES:

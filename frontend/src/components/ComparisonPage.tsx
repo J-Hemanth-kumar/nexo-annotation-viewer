@@ -81,7 +81,7 @@ export function ComparisonPage({
   const [includeFiltered, setIncludeFiltered] = useState(false);
   const [comparison, setComparison] = useState<ReviewFrame | null>(null);
   const [aiResult, setAiResult] = useState<AIResult | null>(null);
-  const [analysisVersion, setAnalysisVersion] = useState<1 | 2>(2);
+  const [analysisVersion, setAnalysisVersion] = useState<1 | 2 | 3>(2);
   const [visionModel, setVisionModel] =
     useState<OpenAIVisionModel>("gpt-6.1-terra");
   const [reasoningEffort, setReasoningEffort] =

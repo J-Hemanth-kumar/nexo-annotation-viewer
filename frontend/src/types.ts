@@ -97,7 +97,7 @@ export type BulkJobItem = {
 export type BulkJob = {
   job_id: string;
   session_id: string;
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   model: string;
   reasoning_effort: OpenAIReasoningEffort;
   status: "running" | "completed" | "cancelled";
@@ -110,7 +110,7 @@ export type BulkJob = {
 
 export type AIResult = {
   sample_number: number;
-  analysis_version: 1 | 2;
+  analysis_version: 1 | 2 | 3;
   reasoning_effort: OpenAIReasoningEffort;
   timestamp_seconds: number;
   source_frame_index: number;

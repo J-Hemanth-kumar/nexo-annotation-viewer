@@ -22,8 +22,8 @@ type AIDetectionPageProps = {
   session: Metadata;
   frame: ReviewFrame | null;
   loading: boolean;
-  analysisVersion: 1 | 2;
-  onAnalysisVersionChange: (version: 1 | 2) => void;
+  analysisVersion: 1 | 2 | 3;
+  onAnalysisVersionChange: (version: 1 | 2 | 3) => void;
   visionModel: OpenAIVisionModel;
   onVisionModelChange: (model: OpenAIVisionModel) => void;
   reasoningEffort: OpenAIReasoningEffort;

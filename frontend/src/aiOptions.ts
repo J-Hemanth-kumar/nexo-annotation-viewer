@@ -1,9 +1,10 @@
 import type { OpenAIReasoningEffort, OpenAIVisionModel } from "./types";
 
 /** Choices shared by the single-frame AI panel and the bulk analysis panel. */
-export const VERSION_OPTIONS: { value: 1 | 2; label: string }[] = [
+export const VERSION_OPTIONS: { value: 1 | 2 | 3; label: string }[] = [
   { value: 1, label: "Version 1" },
   { value: 2, label: "Version 2" },
+  { value: 3, label: "Version 3" },
 ];
 
 export const MODEL_OPTIONS: { value: OpenAIVisionModel; label: string }[] = [
@@ -23,8 +24,8 @@ export const REASONING_EFFORT_OPTIONS: {
   { value: "max", label: "Max" },
 ];
 
-export function parseVersion(value: string): 1 | 2 {
-  return value === "2" ? 2 : 1;
+export function parseVersion(value: string): 1 | 2 | 3 {
+  return value === "3" ? 3 : value === "2" ? 2 : 1;
 }
 
 export function isVisionModel(value: string): value is OpenAIVisionModel {
@@ -39,7 +40,7 @@ export function isReasoningEffort(
 
 /** The three settings that identify one saved AI analysis. */
 export type AnalysisSettings = {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   model: OpenAIVisionModel;
   reasoningEffort: OpenAIReasoningEffort;
 };

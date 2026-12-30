@@ -99,7 +99,7 @@ export function BulkAnalysisPanel({
   onOpenFrame,
 }: BulkAnalysisPanelProps) {
   const [frameText, setFrameText] = useState("");
-  const [analysisVersion, setAnalysisVersion] = useState<1 | 2>(
+  const [analysisVersion, setAnalysisVersion] = useState<1 | 2 | 3>(
     initialSettings.version,
   );
   const [visionModel, setVisionModel] = useState<OpenAIVisionModel>(
